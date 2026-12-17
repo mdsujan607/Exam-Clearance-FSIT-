@@ -1,0 +1,1421 @@
+import 'dotenv/config';
+import express, { type Request, type Response, type NextFunction } from 'express';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import nodemailer from 'nodemailer';
+import { createServer as createViteServer } from 'vite';
+import {
+  DEPTS,
+  type AdminActionType,
+  type DeptCode,
+  type EmailLogEntry,
+  type PermissionRecord,
+  type SheetSettings,
+} from './src/types.ts';
+
+const PORT = Number(process.env.PORT) || 3000;
+const TZ = 'Asia/Dhaka';
+const REMIND_EVERY_DAYS = 3;
+const MAX_PIN_ATTEMPTS = 5;
+const LOCKOUT_MS = 10 * 60 * 1000;
+const TOKEN_TTL_MS = 8 * 60 * 60 * 1000;
+
+const DEFAULT_BACKUP_EMAIL =
+  process.env.ADMIN_EMAIL?.trim() || 'deanoffice-fsit@daffodilvarsity.edu.bd';
+const DEFAULT_SHEET_ID = '1yXHqBalriycyyW6Ow3WSj-4pWKz0N72ZtbWX6BwWI0k';
+const DEFAULT_SHEET_NAME = 'Exam Permission';
+
+const HEADERS = [
+  'Timestamp',
+  'Permission Date',
+  'Student ID',
+  'Dept.',
+  'Contact Number Student',
+  'Contact Number Guardian',
+  'Due Amount',
+  'Due Payment Date',
+  'Email ID',
+  'Status',
+  'Approved At',
+  'Payment',
+  'Last Reminder',
+];
+
+interface StoreData {
+  adminPinHash: string | null;
+  records: PermissionRecord[];
+  emails: EmailLogEntry[];
+  lastAutoReminderDate: string | null;
+  sheetSettings: SheetSettings;
+}
+
+const DATA_DIR = path.resolve(process.cwd(), 'data');
+const STORE_PATH = path.resolve(DATA_DIR, 'exam-permissions.json');
+const SESSION_SECRET =
+  process.env.SESSION_SECRET?.trim() || crypto.randomBytes(32).toString('hex');
+
+let lockChain: Promise<void> = Promise.resolve();
+function withLock<T>(fn: () => Promise<T> | T): Promise<T> {
+  const run = lockChain.then(fn, fn);
+  lockChain = run.then(
+    () => undefined,
+    () => undefined,
+  );
+  return run;
+}
+
+function defaultSheetSettings(): SheetSettings {
+  return {
+    backupEmail: DEFAULT_BACKUP_EMAIL,
+    spreadsheetId: DEFAULT_SHEET_ID,
+    spreadsheetUrl: `https://docs.google.com/spreadsheets/d/${DEFAULT_SHEET_ID}/edit`,
+    sheetName: DEFAULT_SHEET_NAME,
+    lastSyncedAt: null,
+  };
+}
+
+function readStore(): StoreData {
+  if (!fs.existsSync(DATA_DIR)) {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+  }
+  if (!fs.existsSync(STORE_PATH)) {
+    return {
+      adminPinHash: null,
+      records: [],
+      emails: [],
+      lastAutoReminderDate: null,
+      sheetSettings: defaultSheetSettings(),
+    };
+  }
+  try {
+    const raw = fs.readFileSync(STORE_PATH, 'utf8');
+    const parsed = JSON.parse(raw) as Partial<StoreData>;
+    const defaults = defaultSheetSettings();
+    const s = parsed.sheetSettings;
+    return {
+      adminPinHash: typeof parsed.adminPinHash === 'string' ? parsed.adminPinHash : null,
+      records: Array.isArray(parsed.records) ? parsed.records : [],
+      emails: Array.isArray(parsed.emails) ? parsed.emails : [],
+      lastAutoReminderDate:
+        typeof parsed.lastAutoReminderDate === 'string' ? parsed.lastAutoReminderDate : null,
+      sheetSettings: {
+        backupEmail:
+          typeof s?.backupEmail === 'string' && s.backupEmail.trim()
+            ? s.backupEmail.trim()
+            : defaults.backupEmail,
+        spreadsheetId:
+          typeof s?.spreadsheetId === 'string' && s.spreadsheetId.trim()
+            ? s.spreadsheetId.trim()
+            : defaults.spreadsheetId,
+        spreadsheetUrl:
+          typeof s?.spreadsheetUrl === 'string' && s.spreadsheetUrl.trim()
+            ? s.spreadsheetUrl.trim()
+            : defaults.spreadsheetUrl,
+        sheetName:
+          typeof s?.sheetName === 'string' && s.sheetName.trim()
+            ? s.sheetName.trim()
+            : defaults.sheetName,
+        lastSyncedAt: typeof s?.lastSyncedAt === 'string' ? s.lastSyncedAt : null,
+      },
+    };
+  } catch {
+    return {
+      adminPinHash: null,
+      records: [],
+      emails: [],
+      lastAutoReminderDate: null,
+      sheetSettings: defaultSheetSettings(),
+    };
+  }
+}
+
+function writeStore(data: StoreData): void {
+  if (!fs.existsSync(DATA_DIR)) {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+  }
+  const tmpPath = `${STORE_PATH}.tmp`;
+  fs.writeFileSync(tmpPath, JSON.stringify(data, null, 2), 'utf8');
+  fs.renameSync(tmpPath, STORE_PATH);
+}
+
+function getDhakaParts(date = new Date()) {
+  const formatter = new Intl.DateTimeFormat('en-GB', {
+    timeZone: TZ,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hour12: false,
+  });
+  const parts = formatter.formatToParts(date);
+  const map: Record<string, string> = {};
+  for (const part of parts) {
+    if (part.type !== 'literal') {
+      map[part.type] = part.value;
+    }
+  }
+  const hour = map.hour === '24' ? '00' : map.hour;
+  return {
+    day: map.day,
+    month: map.month,
+    year: map.year,
+    hour,
+    minute: map.minute,
+    second: map.second,
+  };
+}
+
+function formatDhakaDate(date = new Date()): string {
+  const p = getDhakaParts(date);
+  return `${p.day}/${p.month}/${p.year}`;
+}
+
+function formatDhakaTimestamp(date = new Date()): string {
+  const p = getDhakaParts(date);
+  return `${p.day}/${p.month}/${p.year} ${p.hour}:${p.minute}:${p.second}`;
+}
+
+function formatDhakaIso(date = new Date()): string {
+  const p = getDhakaParts(date);
+  return `${p.year}-${p.month}-${p.day}`;
+}
+
+function hashPin(pin: string): string {
+  const salt = crypto.randomBytes(16).toString('hex');
+  const derived = crypto.scryptSync(pin, salt, 64).toString('hex');
+  return `${salt}:${derived}`;
+}
+
+function verifyPinHash(pin: string, stored: string): boolean {
+  const [salt, hashHex] = stored.split(':');
+  if (!salt || !hashHex) return false;
+  const expected = Buffer.from(hashHex, 'hex');
+  const actual = crypto.scryptSync(pin, salt, 64);
+  if (expected.length !== actual.length) return false;
+  return crypto.timingSafeEqual(expected, actual);
+}
+
+function timingSafeEqualsText(a: string, b: string): boolean {
+  const digestA = crypto.createHash('sha256').update(a).digest();
+  const digestB = crypto.createHash('sha256').update(b).digest();
+  return crypto.timingSafeEqual(digestA, digestB);
+}
+
+let pinFailCount = 0;
+let pinLockedUntil = 0;
+
+function getLockState() {
+  const now = Date.now();
+  if (pinLockedUntil > now) {
+    return {
+      locked: true,
+      retryAfterSeconds: Math.ceil((pinLockedUntil - now) / 1000),
+    };
+  }
+  if (pinLockedUntil !== 0 && pinLockedUntil <= now) {
+    pinFailCount = 0;
+    pinLockedUntil = 0;
+  }
+  return { locked: false, retryAfterSeconds: 0 };
+}
+
+function signToken(): { token: string; expiresAt: number } {
+  const expiresAt = Date.now() + TOKEN_TTL_MS;
+  const payload = Buffer.from(
+    JSON.stringify({ role: 'admin', exp: expiresAt, nonce: crypto.randomBytes(8).toString('hex') }),
+  ).toString('base64url');
+  const sig = crypto.createHmac('sha256', SESSION_SECRET).update(payload).digest('base64url');
+  return { token: `${payload}.${sig}`, expiresAt };
+}
+
+function verifyToken(token: string): boolean {
+  const parts = token.split('.');
+  if (parts.length !== 2) return false;
+  const [payload, sig] = parts;
+  const expectedSig = crypto
+    .createHmac('sha256', SESSION_SECRET)
+    .update(payload)
+    .digest('base64url');
+  if (!timingSafeEqualsText(sig, expectedSig)) return false;
+  try {
+    const parsed = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8')) as {
+      role?: string;
+      exp?: number;
+    };
+    return parsed.role === 'admin' && typeof parsed.exp === 'number' && parsed.exp > Date.now();
+  } catch {
+    return false;
+  }
+}
+
+function requireAdmin(req: Request, res: Response, next: NextFunction) {
+  const auth = req.headers.authorization || '';
+  const token = auth.startsWith('Bearer ') ? auth.slice(7).trim() : '';
+  if (!token || !verifyToken(token)) {
+    res.status(401).json({ error: 'Unauthorized. Please log in with your Admin PIN.' });
+    return;
+  }
+  next();
+}
+
+function getGoogleToken(req: Request): string {
+  const raw = req.headers['x-google-token'];
+  return typeof raw === 'string' ? raw.trim() : '';
+}
+
+function parseSpreadsheetId(input: string): string {
+  const trimmed = input.trim();
+  if (!trimmed) return '';
+  const match = trimmed.match(/\/spreadsheets\/d\/([a-zA-Z0-9-_]{10,128})/);
+  if (match && match[1]) return match[1];
+  if (/^[a-zA-Z0-9-_]{10,128}$/.test(trimmed)) return trimmed;
+  return '';
+}
+
+function escapeSheetTitle(tabName: string): string {
+  return `'${tabName.replace(/'/g, "''")}'`;
+}
+
+async function googleSheetsFetch(
+  googleToken: string,
+  url: string,
+  init: RequestInit = {},
+): Promise<{ status: number; ok: boolean; data: Record<string, unknown> }> {
+  const resp = await fetch(url, {
+    ...init,
+    headers: {
+      Authorization: `Bearer ${googleToken}`,
+      'Content-Type': 'application/json',
+      ...(init.headers || {}),
+    },
+  });
+  let data: Record<string, unknown> = {};
+  try {
+    data = (await resp.json()) as Record<string, unknown>;
+  } catch {
+    data = {};
+  }
+  return { status: resp.status, ok: resp.ok, data };
+}
+
+function getGoogleErrorMessage(data: Record<string, unknown>, fallback: string): string {
+  const errObj = data.error as { message?: string } | undefined;
+  return errObj?.message || fallback;
+}
+
+function isSmtpConfigured(): boolean {
+  return Boolean(
+    process.env.SMTP_HOST?.trim() &&
+      process.env.SMTP_USER?.trim() &&
+      process.env.SMTP_PASS?.trim(),
+  );
+}
+
+async function dispatchEmail(
+  to: string,
+  subject: string,
+  text: string,
+): Promise<'sent' | 'logged'> {
+  if (!isSmtpConfigured()) {
+    return 'logged';
+  }
+  try {
+    const transporter = nodemailer.createTransport({
+      host: process.env.SMTP_HOST!.trim(),
+      port: Number(process.env.SMTP_PORT) || 587,
+      secure: Number(process.env.SMTP_PORT) === 465,
+      auth: {
+        user: process.env.SMTP_USER!.trim(),
+        pass: process.env.SMTP_PASS!.trim(),
+      },
+    });
+    const fromAddr =
+      process.env.SMTP_FROM?.trim() ||
+      `FSIT Exam Office <${process.env.SMTP_USER!.trim()}>`;
+    await transporter.sendMail({ from: fromAddr, to, subject, text });
+    return 'sent';
+  } catch (err) {
+    console.error('SMTP delivery failed:', err);
+    return 'logged';
+  }
+}
+
+function recordEmail(
+  store: StoreData,
+  entry: Omit<EmailLogEntry, 'id' | 'sentAt'>,
+): EmailLogEntry {
+  const log: EmailLogEntry = {
+    id: crypto.randomUUID(),
+    sentAt: formatDhakaTimestamp(),
+    deliveryStatus: 'logged',
+    ...entry,
+  };
+  store.emails.unshift(log);
+  if (store.emails.length > 500) {
+    store.emails = store.emails.slice(0, 500);
+  }
+  return log;
+}
+
+function executeReminders(store: StoreData): { sent: number; overdue: string[] } {
+  const todayIso = formatDhakaIso();
+  const todayMs = new Date(`${todayIso}T00:00:00Z`).getTime();
+  let sent = 0;
+  const overdue: string[] = [];
+
+  for (const rec of store.records) {
+    const pay = rec.pay || 'Due';
+    if (
+      pay === 'Paid' ||
+      !rec.email ||
+      !/^\d{4}-\d{2}-\d{2}$/.test(rec.dueDate) ||
+      rec.dueDate >= todayIso
+    ) {
+      continue;
+    }
+    if (rec.remind && /^\d{4}-\d{2}-\d{2}$/.test(rec.remind)) {
+      const lastRMs = new Date(`${rec.remind}T00:00:00Z`).getTime();
+      if ((todayMs - lastRMs) / 86400000 < REMIND_EVERY_DAYS) {
+        continue;
+      }
+    }
+
+    recordEmail(store, {
+      to: rec.email,
+      subject: `Reminder: Due payment date missed - ${rec.studentId}`,
+      body:
+        `Dear Student (${rec.studentId}),\n\n` +
+        `You committed to pay your due amount of ${rec.due} BDT by ${rec.dueDate}, ` +
+        `but our records show it is still unpaid.\n\n` +
+        `Please clear the due amount immediately and contact the FSIT office. ` +
+        `Further one day exam permission may not be granted until the payment is made.\n\n` +
+        `Faculty of Science and Information Technology (FSIT)`,
+      kind: 'reminder',
+      studentId: rec.studentId,
+    });
+
+    rec.remind = todayIso;
+    rec.sheetSynced = false;
+    overdue.push(`${rec.studentId} (${rec.due} BDT, due ${rec.dueDate})`);
+    sent += 1;
+  }
+
+  if (sent > 0) {
+    const adminRecipient =
+      store.sheetSettings.backupEmail || process.env.ADMIN_EMAIL?.trim() || DEFAULT_BACKUP_EMAIL;
+    recordEmail(store, {
+      to: adminRecipient,
+      subject: `Exam permission: ${sent} reminder(s) sent`,
+      body:
+        `Backup Office Email: ${adminRecipient}\n` +
+        `Google Sheet: ${store.sheetSettings.spreadsheetUrl}\n\n` +
+        `Reminders sent today (${todayIso}) to:\n\n${overdue.join('\n')}`,
+      kind: 'summary',
+    });
+  }
+
+  store.lastAutoReminderDate = todayIso;
+  return { sent, overdue };
+}
+
+function csvCell(value: string): string {
+  const safe = /^[=+\-@\t\r]/.test(value) ? `'${value}` : value;
+  return `"${safe.replace(/"/g, '""')}"`;
+}
+
+function recordToSheetRow(r: PermissionRecord): string[] {
+  return [
+    r.timestamp,
+    r.pdate,
+    r.studentId,
+    r.dept,
+    r.phone,
+    r.guardian,
+    r.due,
+    r.dueDate,
+    r.email,
+    r.status,
+    r.approved,
+    r.pay,
+    r.remind,
+  ];
+}
+
+async function startServer() {
+  const app = express();
+  app.use(express.json({ limit: '1mb' }));
+
+  app.get('/api/meta', (_req, res) => {
+    const store = readStore();
+    res.json({
+      todayDisplay: formatDhakaDate(),
+      todayIso: formatDhakaIso(),
+      depts: DEPTS,
+      remindEveryDays: REMIND_EVERY_DAYS,
+      backupEmail: store.sheetSettings.backupEmail,
+    });
+  });
+
+  app.post('/api/submit', async (req, res) => {
+    const body = req.body as Record<string, unknown>;
+    const clean = (v: unknown) =>
+      typeof v === 'string' || typeof v === 'number' ? String(v).trim() : '';
+
+    const studentId = clean(body.id).toUpperCase();
+    const dept = clean(body.dept) as DeptCode;
+    const phone = clean(body.phone);
+    const guardian = clean(body.guardian);
+    const email = clean(body.email).toLowerCase();
+    const due = clean(body.due);
+    const dueDate = clean(body.dueDate);
+    const agree = body.agree === true;
+
+    if (!studentId || !dept || !phone || !guardian || !due || !dueDate || !email) {
+      res.status(400).json({ error: 'Please fill in all fields.' });
+      return;
+    }
+    if (!agree) {
+      res.status(400).json({ error: 'Please tick the commitment box.' });
+      return;
+    }
+    if (!DEPTS.includes(dept)) {
+      res.status(400).json({ error: 'Please select a valid department.' });
+      return;
+    }
+    if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) {
+      res.status(400).json({ error: 'Enter a valid email address.' });
+      return;
+    }
+    if (!/^[0-9+\- ]{10,16}$/.test(phone) || !/^[0-9+\- ]{10,16}$/.test(guardian)) {
+      res.status(400).json({ error: 'Enter valid phone numbers.' });
+      return;
+    }
+    if (Number.isNaN(Number(due)) || Number(due) < 0) {
+      res.status(400).json({ error: 'Due amount must be a number.' });
+      return;
+    }
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(dueDate)) {
+      res.status(400).json({ error: 'Enter a valid due payment date.' });
+      return;
+    }
+
+    try {
+      const result = await withLock(() => {
+        const store = readStore();
+        const today = formatDhakaDate();
+        const duplicate = store.records.some(
+          (r) => r.pdate === today && r.studentId.toUpperCase() === studentId,
+        );
+        if (duplicate) {
+          throw new Error(`Student ID ${studentId} has already submitted a request today.`);
+        }
+        const nextRow =
+          store.records.reduce((max, r) => (r.row > max ? r.row : max), 1) + 1;
+        const record: PermissionRecord = {
+          id: crypto.randomUUID(),
+          row: nextRow,
+          timestamp: formatDhakaTimestamp(),
+          pdate: today,
+          studentId,
+          dept,
+          phone,
+          guardian,
+          due,
+          dueDate,
+          email,
+          status: 'Pending',
+          approved: '',
+          pay: 'Due',
+          remind: '',
+          sheetSynced: false,
+        };
+        store.records.push(record);
+        writeStore(store);
+        return { ok: true, id: studentId, date: today, record };
+      });
+      res.status(201).json(result);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Unable to save submission.';
+      res.status(409).json({ error: msg });
+    }
+  });
+
+  app.get('/api/admin/auth-status', (_req, res) => {
+    const envPin = process.env.ADMIN_PIN?.trim() || '';
+    const store = readStore();
+    const lock = getLockState();
+    res.json({
+      pinConfigured: Boolean(envPin || store.adminPinHash),
+      usingEnvPin: Boolean(envPin),
+      locked: lock.locked,
+      retryAfterSeconds: lock.retryAfterSeconds,
+    });
+  });
+
+  app.post('/api/admin/setup-pin', async (req, res) => {
+    const envPin = process.env.ADMIN_PIN?.trim() || '';
+    if (envPin) {
+      res.status(403).json({ error: 'Admin PIN is managed by environment configuration.' });
+      return;
+    }
+    const pin = typeof req.body?.pin === 'string' ? req.body.pin.trim() : '';
+    if (pin.length < 4 || pin.length > 32) {
+      res.status(400).json({ error: 'PIN must be between 4 and 32 characters.' });
+      return;
+    }
+    try {
+      const session = await withLock(() => {
+        const store = readStore();
+        if (store.adminPinHash) {
+          throw new Error('Admin PIN is already configured.');
+        }
+        store.adminPinHash = hashPin(pin);
+        writeStore(store);
+        return signToken();
+      });
+      res.json(session);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Setup failed.';
+      res.status(409).json({ error: msg });
+    }
+  });
+
+  app.post('/api/admin/login', (req, res) => {
+    const lock = getLockState();
+    if (lock.locked) {
+      res.status(429).json({
+        error: 'Too many wrong attempts. Try again in 10 minutes.',
+        retryAfterSeconds: lock.retryAfterSeconds,
+      });
+      return;
+    }
+
+    const pin = typeof req.body?.pin === 'string' ? req.body.pin : '';
+    const envPin = process.env.ADMIN_PIN?.trim() || '';
+    const store = readStore();
+
+    if (!envPin && !store.adminPinHash) {
+      res.status(400).json({ error: 'Admin PIN is not set yet.' });
+      return;
+    }
+
+    const valid = envPin
+      ? timingSafeEqualsText(pin, envPin)
+      : Boolean(store.adminPinHash && verifyPinHash(pin, store.adminPinHash));
+
+    if (!valid) {
+      pinFailCount += 1;
+      if (pinFailCount >= MAX_PIN_ATTEMPTS) {
+        pinLockedUntil = Date.now() + LOCKOUT_MS;
+        res.status(429).json({
+          error: 'Too many wrong attempts. Try again in 10 minutes.',
+          retryAfterSeconds: Math.ceil(LOCKOUT_MS / 1000),
+        });
+        return;
+      }
+      res.status(401).json({
+        error: `Wrong PIN. ${MAX_PIN_ATTEMPTS - pinFailCount} attempt(s) remaining.`,
+      });
+      return;
+    }
+
+    pinFailCount = 0;
+    pinLockedUntil = 0;
+    res.json(signToken());
+  });
+
+  app.get('/api/admin/records', requireAdmin, (req, res) => {
+    const query = typeof req.query.q === 'string' ? req.query.q.toLowerCase().trim() : '';
+    const store = readStore();
+    const out: PermissionRecord[] = [];
+    for (let i = store.records.length - 1; i >= 0; i--) {
+      const r = store.records[i];
+      const searchable = [
+        r.timestamp,
+        r.pdate,
+        r.studentId,
+        r.dept,
+        r.phone,
+        r.guardian,
+        r.due,
+        r.dueDate,
+        r.email,
+        r.status,
+        r.approved,
+        r.pay,
+        r.remind,
+      ]
+        .join(' ')
+        .toLowerCase();
+      if (query && !searchable.includes(query)) continue;
+      out.push(r);
+      if (out.length >= 300) break;
+    }
+    res.json({
+      todayIso: formatDhakaIso(),
+      todayDisplay: formatDhakaDate(),
+      remindEveryDays: REMIND_EVERY_DAYS,
+      smtpConfigured: isSmtpConfigured(),
+      smsGatewayDomain: process.env.SMS_GATEWAY_DOMAIN?.trim() || '',
+      records: out,
+      emails: store.emails.slice(0, 100),
+      lastAutoReminderDate: store.lastAutoReminderDate,
+      sheetSettings: store.sheetSettings,
+    });
+  });
+
+  app.post('/api/admin/action', requireAdmin, async (req, res) => {
+    const recordId = typeof req.body?.recordId === 'string' ? req.body.recordId : '';
+    const action = req.body?.action as AdminActionType;
+    if (!recordId || !['approve', 'unapprove', 'paid', 'due'].includes(action)) {
+      res.status(400).json({ error: 'Invalid action request.' });
+      return;
+    }
+
+    try {
+      const { updated, emailEntry } = await withLock(() => {
+        const store = readStore();
+        const rec = store.records.find((r) => r.id === recordId);
+        if (!rec) {
+          throw new Error('Record not found.');
+        }
+        let createdEmail: EmailLogEntry | null = null;
+        if (action === 'approve') {
+          rec.status = 'Approved';
+          rec.approved = formatDhakaTimestamp();
+          createdEmail = recordEmail(store, {
+            to: rec.email,
+            subject: `One Day Exam Permission APPROVED - ${rec.studentId}`,
+            body:
+              `Dear Student (${rec.studentId}),\n\n` +
+              `Your one day exam permission request dated ${rec.pdate} has been APPROVED by FSIT.\n\n` +
+              `Due amount: ${rec.due} BDT\n` +
+              `Payment commitment date: ${rec.dueDate}\n\n` +
+              `Please pay the due amount by the committed date.\n\n` +
+              `Faculty of Science and Information Technology (FSIT)`,
+            kind: 'approval',
+            studentId: rec.studentId,
+          });
+        } else if (action === 'unapprove') {
+          rec.status = 'Pending';
+          rec.approved = '';
+        } else if (action === 'paid') {
+          rec.pay = 'Paid';
+        } else if (action === 'due') {
+          rec.pay = 'Due';
+        }
+        rec.sheetSynced = false;
+        writeStore(store);
+        return { updated: rec, emailEntry: createdEmail };
+      });
+
+      if (emailEntry && isSmtpConfigured()) {
+        const status = await dispatchEmail(emailEntry.to, emailEntry.subject, emailEntry.body);
+        if (status === 'sent') {
+          await withLock(() => {
+            const store = readStore();
+            const found = store.emails.find((e) => e.id === emailEntry.id);
+            if (found) found.deliveryStatus = 'sent';
+            writeStore(store);
+          });
+        }
+      }
+
+      res.json({ ok: true, record: updated });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Action failed.';
+      res.status(404).json({ error: msg });
+    }
+  });
+
+  app.post('/api/admin/run-reminders', requireAdmin, async (_req, res) => {
+    const { summary, toSend } = await withLock(() => {
+      const store = readStore();
+      const beforeIds = new Set(store.emails.map((e) => e.id));
+      const resSummary = executeReminders(store);
+      const newEmails = store.emails.filter((e) => !beforeIds.has(e.id));
+      writeStore(store);
+      return { summary: resSummary, toSend: newEmails };
+    });
+
+    if (isSmtpConfigured() && toSend.length > 0) {
+      const sentIds: string[] = [];
+      for (const mail of toSend) {
+        const status = await dispatchEmail(mail.to, mail.subject, mail.body);
+        if (status === 'sent') sentIds.push(mail.id);
+      }
+      if (sentIds.length > 0) {
+        await withLock(() => {
+          const store = readStore();
+          for (const e of store.emails) {
+            if (sentIds.includes(e.id)) e.deliveryStatus = 'sent';
+          }
+          writeStore(store);
+        });
+      }
+    }
+
+    res.json(summary);
+  });
+
+  app.post('/api/admin/followup', requireAdmin, async (req, res) => {
+    const recordId = typeof req.body?.recordId === 'string' ? req.body.recordId : '';
+    const message = typeof req.body?.message === 'string' ? req.body.message.trim() : '';
+    const targetEmailRaw =
+      typeof req.body?.targetEmail === 'string' ? req.body.targetEmail.trim().toLowerCase() : '';
+    const includeSmsGateway = req.body?.includeSmsGateway === true;
+
+    if (!recordId || !message || message.length > 1000) {
+      res.status(400).json({ error: 'Provide a valid follow-up message (1–1000 characters).' });
+      return;
+    }
+
+    const snapshot = readStore();
+    const rec = snapshot.records.find((r) => r.id === recordId);
+    if (!rec) {
+      res.status(404).json({ error: 'Student record not found.' });
+      return;
+    }
+
+    const recipientEmail = targetEmailRaw || rec.email;
+    if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(recipientEmail)) {
+      res.status(400).json({ error: 'Enter a valid recipient email address.' });
+      return;
+    }
+
+    const subject = `SMS Follow-up: Due Payment (${rec.due} BDT) - ${rec.studentId}`;
+    const gatewayDomain = process.env.SMS_GATEWAY_DOMAIN?.trim() || '';
+    const digitsPhone = rec.phone.replace(/[^0-9]/g, '');
+    const recipients = [recipientEmail];
+    if (includeSmsGateway && gatewayDomain && digitsPhone.length >= 10) {
+      recipients.push(`${digitsPhone}@${gatewayDomain}`);
+    }
+
+    let deliveryStatus: 'sent' | 'logged' = 'logged';
+    for (const toAddr of recipients) {
+      const status = await dispatchEmail(toAddr, subject, message);
+      if (status === 'sent') deliveryStatus = 'sent';
+    }
+
+    const logged = await withLock(() => {
+      const store = readStore();
+      const targetRec = store.records.find((r) => r.id === recordId);
+      if (!targetRec) throw new Error('Record not found.');
+      const entry = recordEmail(store, {
+        to: recipients.join(', '),
+        subject,
+        body: message,
+        kind: 'followup',
+        studentId: targetRec.studentId,
+        phone: targetRec.phone,
+        deliveryStatus,
+      });
+      targetRec.remind = formatDhakaIso();
+      targetRec.sheetSynced = false;
+      writeStore(store);
+      return entry;
+    });
+
+    res.json({ ok: true, deliveryStatus, entry: logged });
+  });
+
+  app.post('/api/admin/sheet-settings', requireAdmin, async (req, res) => {
+    const backupEmail =
+      typeof req.body?.backupEmail === 'string' ? req.body.backupEmail.trim().toLowerCase() : '';
+    const spreadsheetUrl =
+      typeof req.body?.spreadsheetUrl === 'string' ? req.body.spreadsheetUrl.trim() : '';
+    const sheetName =
+      typeof req.body?.sheetName === 'string' ? req.body.sheetName.trim() : '';
+
+    if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(backupEmail)) {
+      res.status(400).json({ error: 'Enter a valid backup email address.' });
+      return;
+    }
+    const spreadsheetId = parseSpreadsheetId(spreadsheetUrl);
+    if (!spreadsheetId) {
+      res.status(400).json({
+        error: 'Enter a valid Google Sheet link (https://docs.google.com/spreadsheets/d/...) or Sheet ID.',
+      });
+      return;
+    }
+
+    const saved = await withLock(() => {
+      const store = readStore();
+      const canonicalUrl = `https://docs.google.com/spreadsheets/d/${spreadsheetId}/edit`;
+      store.sheetSettings = {
+        ...store.sheetSettings,
+        backupEmail,
+        spreadsheetId,
+        spreadsheetUrl: canonicalUrl,
+        sheetName: sheetName || store.sheetSettings.sheetName || DEFAULT_SHEET_NAME,
+      };
+      writeStore(store);
+      return store.sheetSettings;
+    });
+    res.json({ ok: true, sheetSettings: saved });
+  });
+
+  app.post('/api/admin/sheets/inspect', requireAdmin, async (req, res) => {
+    const googleToken = getGoogleToken(req);
+    if (!googleToken) {
+      res.status(401).json({
+        error: 'Google Sheets sign-in required.',
+        googleAuthExpired: true,
+      });
+      return;
+    }
+
+    const rawUrl =
+      typeof req.body?.spreadsheetUrl === 'string'
+        ? req.body.spreadsheetUrl
+        : readStore().sheetSettings.spreadsheetUrl;
+    const spreadsheetId = parseSpreadsheetId(rawUrl);
+    if (!spreadsheetId) {
+      res.status(400).json({ error: 'Invalid Google Sheet link or ID.' });
+      return;
+    }
+
+    const requestedTab =
+      typeof req.body?.sheetName === 'string' ? req.body.sheetName.trim() : '';
+
+    const metaUrl = `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}?fields=properties.title,spreadsheetUrl,sheets.properties`;
+    const metaResp = await googleSheetsFetch(googleToken, metaUrl);
+    if (!metaResp.ok) {
+      res.status(metaResp.status).json({
+        error: getGoogleErrorMessage(
+          metaResp.data,
+          'Unable to read Google Sheet. Verify the link and that your signed-in account has access.',
+        ),
+        googleAuthExpired: metaResp.status === 401,
+      });
+      return;
+    }
+
+    const properties = metaResp.data.properties as { title?: string } | undefined;
+    const sheetsArr = Array.isArray(metaResp.data.sheets)
+      ? (metaResp.data.sheets as Array<{
+          properties?: { sheetId?: number; title?: string; gridProperties?: { rowCount?: number } };
+        }>)
+      : [];
+
+    const tabs = sheetsArr.map((s) => ({
+      sheetId: Number(s.properties?.sheetId ?? 0),
+      title: String(s.properties?.title ?? 'Sheet'),
+      rowCount: Number(s.properties?.gridProperties?.rowCount ?? 0),
+    }));
+
+    const selectedTab =
+      tabs.find((t) => t.title === requestedTab)?.title ||
+      tabs.find((t) => t.title === DEFAULT_SHEET_NAME)?.title ||
+      tabs[0]?.title ||
+      DEFAULT_SHEET_NAME;
+
+    let sheetRowCount = 0;
+    if (selectedTab) {
+      const range = encodeURIComponent(`${escapeSheetTitle(selectedTab)}!A2:A`);
+      const rowsResp = await googleSheetsFetch(
+        googleToken,
+        `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${range}`,
+      );
+      if (rowsResp.ok && Array.isArray(rowsResp.data.values)) {
+        sheetRowCount = rowsResp.data.values.length;
+      }
+    }
+
+    await withLock(() => {
+      const store = readStore();
+      store.sheetSettings = {
+        ...store.sheetSettings,
+        spreadsheetId,
+        spreadsheetUrl:
+          typeof metaResp.data.spreadsheetUrl === 'string'
+            ? metaResp.data.spreadsheetUrl
+            : `https://docs.google.com/spreadsheets/d/${spreadsheetId}/edit`,
+        sheetName: selectedTab,
+      };
+      writeStore(store);
+    });
+
+    res.json({
+      spreadsheetId,
+      title: properties?.title || 'Untitled Spreadsheet',
+      spreadsheetUrl:
+        typeof metaResp.data.spreadsheetUrl === 'string'
+          ? metaResp.data.spreadsheetUrl
+          : `https://docs.google.com/spreadsheets/d/${spreadsheetId}/edit`,
+      tabs,
+      selectedTab,
+      sheetRowCount,
+    });
+  });
+
+  app.post('/api/admin/sheets/create', requireAdmin, async (req, res) => {
+    const googleToken = getGoogleToken(req);
+    if (!googleToken) {
+      res.status(401).json({
+        error: 'Google Sheets sign-in required.',
+        googleAuthExpired: true,
+      });
+      return;
+    }
+
+    const createResp = await googleSheetsFetch(
+      googleToken,
+      'https://sheets.googleapis.com/v4/spreadsheets',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          properties: {
+            title: 'FSIT One Day Exam Permission - Summer 2026',
+            timeZone: TZ,
+          },
+          sheets: [
+            {
+              properties: {
+                title: DEFAULT_SHEET_NAME,
+                gridProperties: { frozenRowCount: 1 },
+              },
+            },
+          ],
+        }),
+      },
+    );
+
+    if (!createResp.ok) {
+      res.status(createResp.status).json({
+        error: getGoogleErrorMessage(createResp.data, 'Failed to create Google Sheet.'),
+        googleAuthExpired: createResp.status === 401,
+      });
+      return;
+    }
+
+    const newId = String(createResp.data.spreadsheetId || '');
+    const newUrl = String(
+      createResp.data.spreadsheetUrl || `https://docs.google.com/spreadsheets/d/${newId}/edit`,
+    );
+
+    const headerRange = encodeURIComponent(`${escapeSheetTitle(DEFAULT_SHEET_NAME)}!A1:M1`);
+    await googleSheetsFetch(
+      googleToken,
+      `https://sheets.googleapis.com/v4/spreadsheets/${newId}/values/${headerRange}?valueInputOption=USER_ENTERED`,
+      {
+        method: 'PUT',
+        body: JSON.stringify({ values: [HEADERS] }),
+      },
+    );
+
+    const saved = await withLock(() => {
+      const store = readStore();
+      store.sheetSettings = {
+        ...store.sheetSettings,
+        spreadsheetId: newId,
+        spreadsheetUrl: newUrl,
+        sheetName: DEFAULT_SHEET_NAME,
+      };
+      for (const r of store.records) {
+        r.sheetSynced = false;
+      }
+      writeStore(store);
+      return store.sheetSettings;
+    });
+
+    res.json({ ok: true, sheetSettings: saved });
+  });
+
+  app.post('/api/admin/sheets/sync', requireAdmin, async (req, res) => {
+    const googleToken = getGoogleToken(req);
+    if (!googleToken) {
+      res.status(401).json({
+        error: 'Google Sheets sign-in required.',
+        googleAuthExpired: true,
+      });
+      return;
+    }
+
+    const snapshot = readStore();
+    const spreadsheetId = parseSpreadsheetId(
+      typeof req.body?.spreadsheetUrl === 'string'
+        ? req.body.spreadsheetUrl
+        : snapshot.sheetSettings.spreadsheetId,
+    );
+    const tabName =
+      (typeof req.body?.sheetName === 'string' && req.body.sheetName.trim()) ||
+      snapshot.sheetSettings.sheetName ||
+      DEFAULT_SHEET_NAME;
+
+    if (!spreadsheetId) {
+      res.status(400).json({ error: 'Invalid Google Sheet ID.' });
+      return;
+    }
+
+    const readRange = encodeURIComponent(`${escapeSheetTitle(tabName)}!A1:M`);
+    const existingResp = await googleSheetsFetch(
+      googleToken,
+      `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${readRange}`,
+    );
+
+    if (!existingResp.ok) {
+      res.status(existingResp.status).json({
+        error: getGoogleErrorMessage(
+          existingResp.data,
+          'Could not read target sheet tab. Verify tab name and edit permissions.',
+        ),
+        googleAuthExpired: existingResp.status === 401,
+      });
+      return;
+    }
+
+    const existingRows = Array.isArray(existingResp.data.values)
+      ? (existingResp.data.values as string[][])
+      : [];
+
+    // Ensure header row matches 13 expected columns
+    const headerRow = existingRows[0] || [];
+    if (headerRow.length < HEADERS.length || headerRow[11] !== 'Payment') {
+      const hdrRange = encodeURIComponent(`${escapeSheetTitle(tabName)}!A1:M1`);
+      const hdrPut = await googleSheetsFetch(
+        googleToken,
+        `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${hdrRange}?valueInputOption=USER_ENTERED`,
+        {
+          method: 'PUT',
+          body: JSON.stringify({ values: [HEADERS] }),
+        },
+      );
+      if (!hdrPut.ok) {
+        res.status(hdrPut.status).json({
+          error: getGoogleErrorMessage(hdrPut.data, 'Failed to write header row to Google Sheet.'),
+          googleAuthExpired: hdrPut.status === 401,
+        });
+        return;
+      }
+    }
+
+    // Map existing sheet rows by "pdate|studentId"
+    const rowIndexByKey = new Map<string, number>();
+    for (let i = 1; i < existingRows.length; i++) {
+      const row = existingRows[i] || [];
+      const pdate = String(row[1] || '').trim();
+      const studentId = String(row[2] || '').trim().toUpperCase();
+      if (pdate && studentId) {
+        rowIndexByKey.set(`${pdate}|${studentId}`, i + 1);
+      }
+    }
+
+    const updates: Array<{ range: string; values: string[][] }> = [];
+    const appends: string[][] = [];
+
+    for (const rec of snapshot.records) {
+      const key = `${rec.pdate}|${rec.studentId.toUpperCase()}`;
+      const existingRowNumber = rowIndexByKey.get(key);
+      const rowValues = recordToSheetRow(rec);
+      if (existingRowNumber) {
+        updates.push({
+          range: `${escapeSheetTitle(tabName)}!A${existingRowNumber}:M${existingRowNumber}`,
+          values: [rowValues],
+        });
+      } else {
+        appends.push(rowValues);
+      }
+    }
+
+    if (updates.length > 0) {
+      const batchResp = await googleSheetsFetch(
+        googleToken,
+        `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values:batchUpdate`,
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            valueInputOption: 'USER_ENTERED',
+            data: updates,
+          }),
+        },
+      );
+      if (!batchResp.ok) {
+        res.status(batchResp.status).json({
+          error: getGoogleErrorMessage(batchResp.data, 'Failed to update existing sheet rows.'),
+          googleAuthExpired: batchResp.status === 401,
+        });
+        return;
+      }
+    }
+
+    if (appends.length > 0) {
+      const appendRange = encodeURIComponent(`${escapeSheetTitle(tabName)}!A:M`);
+      const appendResp = await googleSheetsFetch(
+        googleToken,
+        `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${appendRange}:append?valueInputOption=USER_ENTERED&insertDataOption=INSERT_ROWS`,
+        {
+          method: 'POST',
+          body: JSON.stringify({ values: appends }),
+        },
+      );
+      if (!appendResp.ok) {
+        res.status(appendResp.status).json({
+          error: getGoogleErrorMessage(appendResp.data, 'Failed to append new rows to Google Sheet.'),
+          googleAuthExpired: appendResp.status === 401,
+        });
+        return;
+      }
+    }
+
+    const syncedAt = formatDhakaTimestamp();
+    await withLock(() => {
+      const store = readStore();
+      for (const r of store.records) {
+        r.sheetSynced = true;
+      }
+      store.sheetSettings = {
+        ...store.sheetSettings,
+        spreadsheetId,
+        spreadsheetUrl: `https://docs.google.com/spreadsheets/d/${spreadsheetId}/edit`,
+        sheetName: tabName,
+        lastSyncedAt: syncedAt,
+      };
+      writeStore(store);
+    });
+
+    res.json({
+      ok: true,
+      appended: appends.length,
+      updated: updates.length,
+      lastSyncedAt: syncedAt,
+    });
+  });
+
+  app.post('/api/admin/sheets/import', requireAdmin, async (req, res) => {
+    const googleToken = getGoogleToken(req);
+    if (!googleToken) {
+      res.status(401).json({
+        error: 'Google Sheets sign-in required.',
+        googleAuthExpired: true,
+      });
+      return;
+    }
+
+    const snapshot = readStore();
+    const spreadsheetId = parseSpreadsheetId(
+      typeof req.body?.spreadsheetUrl === 'string'
+        ? req.body.spreadsheetUrl
+        : snapshot.sheetSettings.spreadsheetId,
+    );
+    const tabName =
+      (typeof req.body?.sheetName === 'string' && req.body.sheetName.trim()) ||
+      snapshot.sheetSettings.sheetName ||
+      DEFAULT_SHEET_NAME;
+
+    if (!spreadsheetId) {
+      res.status(400).json({ error: 'Invalid Google Sheet ID.' });
+      return;
+    }
+
+    const readRange = encodeURIComponent(`${escapeSheetTitle(tabName)}!A2:M`);
+    const readResp = await googleSheetsFetch(
+      googleToken,
+      `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${readRange}`,
+    );
+
+    if (!readResp.ok) {
+      res.status(readResp.status).json({
+        error: getGoogleErrorMessage(readResp.data, 'Unable to read rows from Google Sheet.'),
+        googleAuthExpired: readResp.status === 401,
+      });
+      return;
+    }
+
+    const rows = Array.isArray(readResp.data.values)
+      ? (readResp.data.values as string[][])
+      : [];
+
+    const summary = await withLock(() => {
+      const store = readStore();
+      let imported = 0;
+      let updated = 0;
+
+      for (let i = 0; i < rows.length; i++) {
+        const row = rows[i] || [];
+        const pdate = String(row[1] || '').trim();
+        const studentId = String(row[2] || '').trim().toUpperCase();
+        if (!pdate || !studentId) continue;
+
+        const deptRaw = String(row[3] || '').trim() as DeptCode;
+        const dept: DeptCode = DEPTS.includes(deptRaw) ? deptRaw : 'CSE';
+        const statusRaw = String(row[9] || '').trim();
+        const payRaw = String(row[11] || '').trim();
+
+        const existing = store.records.find(
+          (r) => r.pdate === pdate && r.studentId.toUpperCase() === studentId,
+        );
+
+        if (existing) {
+          existing.timestamp = String(row[0] || existing.timestamp).trim();
+          existing.dept = dept;
+          existing.phone = String(row[4] || existing.phone).trim();
+          existing.guardian = String(row[5] || existing.guardian).trim();
+          existing.due = String(row[6] || existing.due).trim();
+          existing.dueDate = String(row[7] || existing.dueDate).trim();
+          existing.email = String(row[8] || existing.email).trim().toLowerCase();
+          existing.status = statusRaw === 'Approved' ? 'Approved' : 'Pending';
+          existing.approved = String(row[10] || '').trim();
+          existing.pay = payRaw === 'Paid' ? 'Paid' : 'Due';
+          existing.remind = String(row[12] || '').trim();
+          existing.sheetSynced = true;
+          updated += 1;
+        } else {
+          const nextRow =
+            store.records.reduce((max, r) => (r.row > max ? r.row : max), 1) + 1;
+          store.records.push({
+            id: crypto.randomUUID(),
+            row: nextRow,
+            timestamp: String(row[0] || formatDhakaTimestamp()).trim(),
+            pdate,
+            studentId,
+            dept,
+            phone: String(row[4] || '').trim(),
+            guardian: String(row[5] || '').trim(),
+            due: String(row[6] || '0').trim(),
+            dueDate: String(row[7] || '').trim(),
+            email: String(row[8] || '').trim().toLowerCase(),
+            status: statusRaw === 'Approved' ? 'Approved' : 'Pending',
+            approved: String(row[10] || '').trim(),
+            pay: payRaw === 'Paid' ? 'Paid' : 'Due',
+            remind: String(row[12] || '').trim(),
+            sheetSynced: true,
+          });
+          imported += 1;
+        }
+      }
+
+      const syncedAt = formatDhakaTimestamp();
+      store.sheetSettings = {
+        ...store.sheetSettings,
+        spreadsheetId,
+        spreadsheetUrl: `https://docs.google.com/spreadsheets/d/${spreadsheetId}/edit`,
+        sheetName: tabName,
+        lastSyncedAt: syncedAt,
+      };
+      writeStore(store);
+      return { imported, updated, lastSyncedAt: syncedAt };
+    });
+
+    res.json({ ok: true, ...summary });
+  });
+
+  app.get('/api/admin/export.csv', requireAdmin, (_req, res) => {
+    const store = readStore();
+    const lines = [
+      HEADERS.map(csvCell).join(','),
+      ...store.records.map((r) =>
+        [
+          r.timestamp,
+          r.pdate,
+          r.studentId,
+          r.dept,
+          r.phone,
+          r.guardian,
+          r.due,
+          r.dueDate,
+          r.email,
+          r.status,
+          r.approved,
+          r.pay,
+          r.remind,
+        ]
+          .map((val) => csvCell(String(val ?? '')))
+          .join(','),
+      ),
+    ];
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader(
+      'Content-Disposition',
+      `attachment; filename="FSIT_Exam_Permission_${formatDhakaIso()}.csv"`,
+    );
+    res.send(lines.join('\r\n'));
+  });
+
+  // Daily 9:00 AM Asia/Dhaka reminder check
+  setInterval(() => {
+    const parts = getDhakaParts();
+    const todayIso = `${parts.year}-${parts.month}-${parts.day}`;
+    if (Number(parts.hour) < 9) return;
+    void withLock(() => {
+      const store = readStore();
+      if (store.lastAutoReminderDate === todayIso) return;
+      executeReminders(store);
+      writeStore(store);
+    });
+  }, 15 * 60 * 1000);
+
+  if (process.env.NODE_ENV !== 'production') {
+    const vite = await createViteServer({
+      server: { middlewareMode: true, hmr: false, ws: false },
+      appType: 'spa',
+    });
+    // HMR is disabled in preview; provide @vite/client exports without opening a failing WebSocket.
+    app.get('/@vite/client', (_req, res) => {
+      res.type('application/javascript');
+      res.send(`
+const sheetsMap = new Map();
+export function updateStyle(id, content) {
+  let style = sheetsMap.get(id);
+  if (!style) {
+    style = document.createElement('style');
+    style.setAttribute('type', 'text/css');
+    style.setAttribute('data-vite-dev-id', id);
+    style.textContent = content;
+    document.head.appendChild(style);
+    sheetsMap.set(id, style);
+  } else if (style.textContent !== content) {
+    style.textContent = content;
+  }
+}
+export function removeStyle(id) {
+  const style = sheetsMap.get(id);
+  if (style) {
+    style.remove();
+    sheetsMap.delete(id);
+  }
+}
+export function createHotContext() {
+  return {
+    data: {},
+    accept() {},
+    acceptExports() {},
+    dispose() {},
+    prune() {},
+    invalidate() {},
+    decline() {},
+    on() {},
+    off() {},
+    send() {},
+  };
+}
+export function injectQuery(url, queryToInject) {
+  if (url[0] !== '.' && url[0] !== '/') return url;
+  const pathname = url.replace(/[?#].*$/, '');
+  const { search, hash } = new URL(url, 'http://vite.dev');
+  return \`\${pathname}?\${queryToInject}\${search ? '&' + search.slice(1) : ''}\${hash || ''}\`;
+}
+export class ErrorOverlay extends HTMLElement {}
+`);
+    });
+    app.use(vite.middlewares);
+  } else {
+    const distDir = path.resolve(process.cwd(), 'dist');
+    app.use(express.static(distDir));
+    app.get('/{*splat}', (_req, res) => {
+      res.sendFile(path.resolve(distDir, 'index.html'));
+    });
+  }
+
+  app.listen(PORT, '0.0.0.0', () => {
+    console.log(`FSIT Exam Permission server listening on port ${PORT}`);
+  });
+}
+
+startServer().catch((err) => {
+  console.error('Failed to start server:', err);
+  process.exit(1);
+});

@@ -1,0 +1,6 @@
+{
+  "name": "FSIT One Day Exam Permission",
+  "description": "Student exam permission commitment portal, admin approval console, and automated overdue payment reminder system for FSIT.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

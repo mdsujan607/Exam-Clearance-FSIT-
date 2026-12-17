@@ -1,0 +1,111 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<base target="_top">
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  :root{--accent:#1f4e79;--err:#b42318;--ok:#1a7f37;--warn:#b54708}
+  *{box-sizing:border-box}
+  body{font-family:Cambria,Georgia,serif;background:#eef1f5;margin:0;padding:14px;color:#111}
+  .wrap{max-width:1200px;margin:0 auto}
+  h1{font-size:16pt;margin:4px 0 12px;text-align:center}
+  .box{background:#fff;border-radius:8px;padding:14px;box-shadow:0 1px 4px rgba(0,0,0,.15);margin-bottom:12px}
+  input,select{padding:9px;font:inherit;border:1px solid #bbb;border-radius:6px}
+  button{font:inherit;padding:8px 14px;border:1px solid var(--accent);background:var(--accent);color:#fff;border-radius:6px;cursor:pointer}
+  button.sec{background:#fff;color:var(--accent)}
+  button.sm{padding:4px 9px;font-size:11pt}
+  button:disabled{opacity:.5}
+  .bar{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+  #msg{margin-left:auto;font-size:11pt}
+  .err{color:var(--err)}.okc{color:var(--ok)}
+  .tw{overflow-x:auto}
+  table{border-collapse:collapse;width:100%;font-size:11pt;background:#fff}
+  th,td{border:1px solid #222;padding:5px 7px;text-align:center;white-space:nowrap}
+  th{background:#f0f0f0}
+  .b{padding:2px 8px;border-radius:10px;font-size:10pt;color:#fff}
+  .Pending{background:var(--warn)}.Approved{background:var(--ok)}.Due{background:var(--err)}.Paid{background:var(--ok)}
+  tr.over td{background:#fff3f3}
+  #login{max-width:340px;margin:60px auto;text-align:center}
+  #login input{width:100%;margin-bottom:10px}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div id="login" class="box">
+    <h1>Admin Login</h1>
+    <input type="password" id="pin" placeholder="Admin PIN">
+    <button id="go" style="width:100%">Login</button>
+    <div id="lmsg" class="err" style="margin-top:8px"></div>
+  </div>
+
+  <div id="app" style="display:none">
+    <h1>FSIT One Day Exam Permission – Admin</h1>
+    <div class="box bar">
+      <input id="q" placeholder="Search Student ID / email / dept / phone" style="min-width:260px">
+      <select id="filter">
+        <option value="">All</option>
+        <option value="Pending">Pending approval</option>
+        <option value="Approved">Approved</option>
+        <option value="overdue">Overdue payment</option>
+      </select>
+      <button class="sec" id="refresh">⟳ Refresh</button>
+      <span id="msg"></span>
+    </div>
+    <div class="box tw">
+      <table>
+        <thead><tr><th>Date</th><th>Student ID</th><th>Dept.</th><th>Student</th><th>Guardian</th><th>Email</th>
+        <th>Due Amount</th><th>Due Date</th><th>Status</th><th>Payment</th><th>Last Reminder</th><th>Action</th></tr></thead>
+        <tbody id="tb"></tbody>
+      </table>
+    </div>
+  </div>
+</div>
+<script>
+let PIN='', DATA=[];
+const $=id=>document.getElementById(id);
+const today=()=>{const d=new Date();return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0')};
+function say(t,c){$('msg').textContent=t;$('msg').className=c||''}
+function esc(s){return String(s||'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]))}
+
+$('go').onclick=()=>{PIN=$('pin').value;$('lmsg').textContent='';load(true)};
+$('pin').addEventListener('keydown',e=>{if(e.key==='Enter')$('go').click()});
+$('refresh').onclick=()=>load();
+$('q').addEventListener('input',()=>{clearTimeout(window._t);window._t=setTimeout(()=>load(),400)});
+$('filter').onchange=render;
+
+function load(first){
+  say('Loading…');
+  google.script.run
+    .withSuccessHandler(r=>{DATA=r;if(first){$('login').style.display='none';$('app').style.display='block'}say('');render()})
+    .withFailureHandler(x=>{const m=(x.message||String(x)).replace(/^Error:\s*/,'');if(first)$('lmsg').textContent=m;else say(m,'err')})
+    .adminList(PIN,$('q').value);
+}
+function render(){
+  const f=$('filter').value,t=today();
+  const rows=DATA.filter(r=>{
+    const over=r.pay!=='Paid'&&/^\d{4}-\d{2}-\d{2}$/.test(r.dueDate)&&r.dueDate<t;
+    r._over=over;
+    return !f||(f==='overdue'?over:r.status===f);
+  });
+  $('tb').innerHTML=rows.map(r=>`<tr class="${r._over?'over':''}">
+    <td>${esc(r.pdate)}</td><td><b>${esc(r.id)}</b></td><td>${esc(r.dept)}</td><td>${esc(r.phone)}</td><td>${esc(r.guardian)}</td>
+    <td>${esc(r.email)}</td><td>${esc(r.due)}</td><td>${esc(r.dueDate)}</td>
+    <td><span class="b ${r.status}">${r.status}</span>${r.approved?'<br><small>'+esc(r.approved)+'</small>':''}</td>
+    <td><span class="b ${r.pay}">${r.pay}</span></td><td>${esc(r.remind)}</td>
+    <td>
+      ${r.status==='Approved'?`<button class="sec sm" onclick="act(${r.row},'unapprove')">Undo</button>`:`<button class="sm" onclick="act(${r.row},'approve')">✔ Approve</button>`}
+      ${r.pay==='Paid'?`<button class="sec sm" onclick="act(${r.row},'due')">Mark Due</button>`:`<button class="sec sm" onclick="act(${r.row},'paid')">Mark Paid</button>`}
+    </td></tr>`).join('')||'<tr><td colspan="12">No records</td></tr>';
+}
+function act(row,a){
+  if(a==='approve'&&!confirm('Student confirmed physically? Approve and send approval email?'))return;
+  say('Saving…');
+  google.script.run
+    .withSuccessHandler(()=>{say('Done ✓','okc');load()})
+    .withFailureHandler(x=>say((x.message||String(x)).replace(/^Error:\s*/,''),'err'))
+    .adminAction(PIN,row,a);
+}
+</script>
+</body>
+</html>

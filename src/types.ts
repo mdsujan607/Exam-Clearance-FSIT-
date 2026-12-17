@@ -1,0 +1,80 @@
+export const DEPTS = ['CSE', 'SWE', 'CIS', 'MCT', 'ITM', 'RME', 'AIDE'] as const;
+
+export type DeptCode = (typeof DEPTS)[number];
+
+export type PermissionStatus = 'Pending' | 'Approved';
+export type PaymentStatus = 'Due' | 'Paid';
+export type AdminActionType = 'approve' | 'unapprove' | 'paid' | 'due';
+
+export interface PermissionRecord {
+  id: string;
+  row: number;
+  timestamp: string;
+  pdate: string;
+  studentId: string;
+  dept: DeptCode;
+  phone: string;
+  guardian: string;
+  due: string;
+  dueDate: string;
+  email: string;
+  status: PermissionStatus;
+  approved: string;
+  pay: PaymentStatus;
+  remind: string;
+  sheetSynced?: boolean;
+}
+
+export interface EmailLogEntry {
+  id: string;
+  sentAt: string;
+  to: string;
+  subject: string;
+  body: string;
+  kind: 'approval' | 'reminder' | 'followup' | 'summary';
+  studentId?: string;
+  phone?: string;
+  deliveryStatus?: 'sent' | 'logged';
+}
+
+export interface SheetSettings {
+  backupEmail: string;
+  spreadsheetUrl: string;
+  spreadsheetId: string;
+  sheetName: string;
+  lastSyncedAt: string | null;
+}
+
+export interface SheetTabInfo {
+  sheetId: number;
+  title: string;
+  rowCount: number;
+}
+
+export interface SheetMetadataResponse {
+  spreadsheetId: string;
+  title: string;
+  spreadsheetUrl: string;
+  tabs: SheetTabInfo[];
+  selectedTab: string;
+  sheetRowCount: number;
+}
+
+export interface AdminAuthStatus {
+  pinConfigured: boolean;
+  usingEnvPin: boolean;
+  locked: boolean;
+  retryAfterSeconds: number;
+}
+
+export interface AdminDashboardResponse {
+  todayIso: string;
+  todayDisplay: string;
+  remindEveryDays: number;
+  smtpConfigured: boolean;
+  smsGatewayDomain: string;
+  records: PermissionRecord[];
+  emails: EmailLogEntry[];
+  lastAutoReminderDate: string | null;
+  sheetSettings: SheetSettings;
+}

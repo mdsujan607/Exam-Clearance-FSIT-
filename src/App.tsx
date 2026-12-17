@@ -1,0 +1,171 @@
+import { useEffect, useState } from 'react';
+import { StudentFormView } from './components/StudentFormView';
+import { AdminConsoleView } from './components/AdminConsoleView';
+import { AppsScriptGuideView } from './components/AppsScriptGuideView';
+
+type ActivePage = 'student' | 'admin' | 'guide';
+
+function readPageFromUrl(): ActivePage {
+  const params = new URLSearchParams(window.location.search);
+  const page = params.get('page');
+  if (page === 'admin') return 'admin';
+  if (page === 'guide') return 'guide';
+  return 'student';
+}
+
+export default function App() {
+  const [page, setPage] = useState<ActivePage>(() => readPageFromUrl());
+  const [adminToken, setAdminToken] = useState<string | null>(null);
+  const [meta, setMeta] = useState<{
+    todayDisplay: string;
+    todayIso: string;
+    remindEveryDays: number;
+  }>({
+    todayDisplay: '',
+    todayIso: '',
+    remindEveryDays: 3,
+  });
+
+  useEffect(() => {
+    const onPopState = () => setPage(readPageFromUrl());
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    fetch('/api/meta')
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (active && data) {
+          setMeta({
+            todayDisplay: data.todayDisplay || '',
+            todayIso: data.todayIso || '',
+            remindEveryDays: Number(data.remindEveryDays) || 3,
+          });
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  function navigate(nextPage: ActivePage) {
+    setPage(nextPage);
+    const url = new URL(window.location.href);
+    if (nextPage === 'student') {
+      url.searchParams.delete('page');
+    } else {
+      url.searchParams.set('page', nextPage);
+    }
+    window.history.pushState({}, '', `${url.pathname}${url.search}`);
+  }
+
+  return (
+    <div className="min-h-screen flex flex-col bg-[#f4f6f9] text-slate-900">
+      <header className="border-b border-slate-200 bg-white">
+        <div className="mx-auto flex max-w-[1400px] items-center justify-between gap-8 px-4 py-3.5 sm:px-6 lg:px-8">
+          <a
+            href="/"
+            onClick={(e) => {
+              e.preventDefault();
+              navigate('student');
+            }}
+            className="text-lg font-bold tracking-tight text-[#1f4e79] whitespace-nowrap shrink-0"
+          >
+            FSIT Exam Office
+          </a>
+
+          <nav
+            aria-label="Primary"
+            className="flex items-center gap-6 text-sm font-medium text-slate-600"
+          >
+            <button
+              type="button"
+              onClick={() => navigate('student')}
+              className={`cursor-pointer transition-colors hover:text-slate-900 hover:underline underline-offset-4 whitespace-nowrap shrink-0 ${
+                page === 'student' ? 'text-slate-900 underline' : ''
+              }`}
+            >
+              Student Form
+            </button>
+            <button
+              type="button"
+              onClick={() => navigate('admin')}
+              className={`cursor-pointer transition-colors hover:text-slate-900 hover:underline underline-offset-4 whitespace-nowrap shrink-0 ${
+                page === 'admin' ? 'text-slate-900 underline' : ''
+              }`}
+            >
+              Admin Console
+            </button>
+            <button
+              type="button"
+              onClick={() => navigate('guide')}
+              className={`hidden sm:inline-block cursor-pointer transition-colors hover:text-slate-900 hover:underline underline-offset-4 whitespace-nowrap shrink-0 ${
+                page === 'guide' ? 'text-slate-900 underline' : ''
+              }`}
+            >
+              Setup Guide
+            </button>
+          </nav>
+
+          <div className="shrink-0">
+            {adminToken ? (
+              <button
+                type="button"
+                onClick={() => {
+                  setAdminToken(null);
+                  if (page === 'admin') navigate('admin');
+                }}
+                className="rounded-md border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-50 whitespace-nowrap shrink-0"
+              >
+                Sign Out
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => navigate('admin')}
+                className="rounded-md bg-[#1f4e79] px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-[#163a5c] whitespace-nowrap shrink-0"
+              >
+                Admin Login
+              </button>
+            )}
+          </div>
+        </div>
+      </header>
+
+      <main className="flex-1">
+        {page === 'student' && (
+          <StudentFormView
+            todayDisplay={meta.todayDisplay}
+            todayIso={meta.todayIso}
+            remindEveryDays={meta.remindEveryDays}
+            onOpenAdmin={() => navigate('admin')}
+          />
+        )}
+        {page === 'admin' && (
+          <AdminConsoleView
+            token={adminToken}
+            onAuthenticated={(tok) => setAdminToken(tok)}
+            onUnauthorized={() => setAdminToken(null)}
+            onOpenStudentForm={() => navigate('student')}
+          />
+        )}
+        {page === 'guide' && (
+          <AppsScriptGuideView
+            onOpenStudentForm={() => navigate('student')}
+            onOpenAdmin={() => navigate('admin')}
+          />
+        )}
+      </main>
+
+      <footer className="border-t border-slate-200 bg-white py-4">
+        <div className="mx-auto flex max-w-[1400px] flex-wrap items-center justify-between gap-2 px-4 text-xs text-slate-500 sm:px-6 lg:px-8">
+          <span>Faculty of Science and Information Technology (FSIT) · Summer 2026</span>
+          <span>Timezone: Asia/Dhaka</span>
+        </div>
+      </footer>
+    </div>
+  );
+}
