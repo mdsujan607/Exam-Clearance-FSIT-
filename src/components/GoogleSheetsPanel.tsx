@@ -9,13 +9,7 @@ import {
   Plus,
   RefreshCw,
 } from 'lucide-react';
-import {
-  clearCachedGoogleToken,
-  extractSpreadsheetId,
-  initGoogleAuth,
-  signInWithGoogleSheets,
-  signOutGoogleSheets,
-} from '../lib/googleWorkspace';
+import { extractSpreadsheetId } from '../lib/googleWorkspace';
 import type { SheetMetadataResponse, SheetSettings } from '../types';
 
 interface GoogleSheetsPanelProps {
@@ -23,6 +17,14 @@ interface GoogleSheetsPanelProps {
   sheetSettings: SheetSettings;
   totalRecords: number;
   unsyncedCount: number;
+  googleUser: User | null;
+  googleToken: string | null;
+  isCheckingGoogleAuth: boolean;
+  isSigningInGoogle: boolean;
+  googleAuthNotice: string | null;
+  onGoogleSignIn: () => Promise<void>;
+  onGoogleSignOut: () => Promise<void>;
+  onGoogleTokenExpired: (message: string) => void;
   onAdminUnauthorized: () => void;
   onRefreshDashboard: () => Promise<void>;
 }
@@ -41,16 +43,17 @@ export function GoogleSheetsPanel({
   sheetSettings,
   totalRecords,
   unsyncedCount,
+  googleUser,
+  googleToken,
+  isCheckingGoogleAuth,
+  isSigningInGoogle,
+  googleAuthNotice,
+  onGoogleSignIn,
+  onGoogleSignOut,
+  onGoogleTokenExpired,
   onAdminUnauthorized,
   onRefreshDashboard,
 }: GoogleSheetsPanelProps) {
-  const [isCheckingAuth, setIsCheckingAuth] = useState(true);
-  const [needsAuth, setNeedsAuth] = useState(true);
-  const [googleUser, setGoogleUser] = useState<User | null>(null);
-  const [googleToken, setGoogleToken] = useState<string | null>(null);
-  const [isSigningIn, setIsSigningIn] = useState(false);
-  const [authNotice, setAuthNotice] = useState<string | null>(null);
-
   const [backupEmail, setBackupEmail] = useState(sheetSettings.backupEmail);
   const [spreadsheetUrl, setSpreadsheetUrl] = useState(sheetSettings.spreadsheetUrl);
   const [selectedTab, setSelectedTab] = useState(sheetSettings.sheetName);
@@ -67,24 +70,6 @@ export function GoogleSheetsPanel({
     setSpreadsheetUrl(sheetSettings.spreadsheetUrl);
     setSelectedTab(sheetSettings.sheetName);
   }, [sheetSettings]);
-
-  useEffect(() => {
-    const unsubscribe = initGoogleAuth(
-      (user, tok) => {
-        setGoogleUser(user);
-        setGoogleToken(tok);
-        setNeedsAuth(false);
-        setIsCheckingAuth(false);
-      },
-      () => {
-        setGoogleUser(null);
-        setGoogleToken(null);
-        setNeedsAuth(true);
-        setIsCheckingAuth(false);
-      },
-    );
-    return unsubscribe;
-  }, []);
 
   const inspectSpreadsheet = useCallback(
     async (tok: string, urlToInspect: string, preferredTab: string) => {
@@ -115,10 +100,7 @@ export function GoogleSheetsPanel({
         if (res.status === 401) {
           const errData = (await res.json()) as { googleAuthExpired?: boolean; error?: string };
           if (errData.googleAuthExpired) {
-            clearCachedGoogleToken();
-            setGoogleToken(null);
-            setNeedsAuth(true);
-            setAuthNotice('Your Google Sheets session expired. Please sign in with Google again.');
+            onGoogleTokenExpired('Your Google session expired. Please sign in with Google again.');
             return;
           }
           onAdminUnauthorized();
@@ -145,43 +127,20 @@ export function GoogleSheetsPanel({
         setInspecting(false);
       }
     },
-    [adminToken, onAdminUnauthorized, onRefreshDashboard],
+    [adminToken, onAdminUnauthorized, onGoogleTokenExpired, onRefreshDashboard],
   );
 
   useEffect(() => {
-    if (googleToken && !needsAuth && sheetSettings.spreadsheetUrl) {
+    if (googleToken && sheetSettings.spreadsheetUrl) {
       void inspectSpreadsheet(
         googleToken,
         sheetSettings.spreadsheetUrl,
         sheetSettings.sheetName,
       );
     }
-    // Run on initial sign-in when googleToken becomes available
+    // Run when googleToken becomes available
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [googleToken, needsAuth]);
-
-  async function handleGoogleLogin() {
-    setIsSigningIn(true);
-    setAuthNotice(null);
-    try {
-      const result = await signInWithGoogleSheets();
-      setGoogleUser(result.user);
-      setGoogleToken(result.accessToken);
-      setNeedsAuth(false);
-    } catch {
-      setAuthNotice('Sign-in was cancelled or blocked. Please allow pop-ups and try again.');
-    } finally {
-      setIsSigningIn(false);
-    }
-  }
-
-  async function handleGoogleSignOut() {
-    await signOutGoogleSheets();
-    setGoogleUser(null);
-    setGoogleToken(null);
-    setMetadata(null);
-    setNeedsAuth(true);
-  }
+  }, [googleToken]);
 
   async function handleSaveSettings(e: FormEvent) {
     e.preventDefault();
@@ -204,7 +163,7 @@ export function GoogleSheetsPanel({
         onAdminUnauthorized();
         return;
       }
-      const data = (await res.json()) as { error?: string; sheetSettings?: SheetSettings };
+      const data = (await res.json()) as { error?: string };
       if (!res.ok) {
         setPanelMsg({ text: data.error || 'Failed to save settings.', tone: 'err' });
         return;
@@ -246,10 +205,7 @@ export function GoogleSheetsPanel({
       if (res.status === 401) {
         const errData = (await res.json()) as { googleAuthExpired?: boolean };
         if (errData.googleAuthExpired) {
-          clearCachedGoogleToken();
-          setGoogleToken(null);
-          setNeedsAuth(true);
-          setAuthNotice('Your Google Sheets session expired. Please sign in again.');
+          onGoogleTokenExpired('Your Google session expired. Please sign in again.');
           return;
         }
         onAdminUnauthorized();
@@ -303,7 +259,7 @@ export function GoogleSheetsPanel({
     }
   }
 
-  if (isCheckingAuth) {
+  if (isCheckingGoogleAuth) {
     return (
       <div className="rounded-lg border border-slate-200 bg-white p-6">
         <div className="h-5 w-48 animate-pulse rounded bg-slate-100" />
@@ -312,26 +268,26 @@ export function GoogleSheetsPanel({
     );
   }
 
-  if (needsAuth) {
+  if (!googleToken) {
     return (
       <div className="rounded-lg border border-slate-200 bg-white p-6 sm:p-8">
         <div className="max-w-xl">
           <div className="flex items-center gap-2.5 text-[#1f4e79]">
             <FileSpreadsheet className="h-5 w-5 shrink-0" />
             <h2 className="text-lg font-bold text-slate-900">
-              Connect Google Sheets Storage
+              Connect Google Sheets &amp; Gmail
             </h2>
           </div>
           <p className="mt-2 text-sm leading-relaxed text-slate-600">
             Sign in with Google (for example{' '}
-            <span className="font-medium text-slate-900">{backupEmail}</span> or an account
-            with Editor access) to connect your Google Sheets spreadsheet as storage for form
-            submissions, approvals, and payment updates.
+            <span className="font-medium text-slate-900">{backupEmail}</span>) to connect
+            your Google Sheets spreadsheet as storage and send approval, reminder, and
+            SMS-style follow-up emails directly through Gmail without SMTP passwords.
           </p>
 
           <dl className="mt-5 grid grid-cols-1 gap-3 border-y border-slate-200 py-4 text-xs sm:grid-cols-2">
             <div>
-              <dt className="text-slate-500">Configured Backup Email</dt>
+              <dt className="text-slate-500">System Admin, Backup &amp; Storage Email</dt>
               <dd className="mt-1 font-medium text-slate-900">{backupEmail}</dd>
             </div>
             <div>
@@ -342,28 +298,24 @@ export function GoogleSheetsPanel({
             </div>
           </dl>
 
-          {authNotice && (
+          {googleAuthNotice && (
             <div
               role="alert"
               className="mt-4 flex items-start gap-2 rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-800"
             >
               <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-red-700" />
-              <span>{authNotice}</span>
+              <span>{googleAuthNotice}</span>
             </div>
           )}
 
           <div className="mt-6">
             <button
               type="button"
-              onClick={() => void handleGoogleLogin()}
-              disabled={isSigningIn}
+              onClick={() => void onGoogleSignIn()}
+              disabled={isSigningInGoogle}
               className="inline-flex items-center gap-3 rounded-md border border-slate-300 bg-white px-4 py-2.5 text-sm font-medium text-slate-800 shadow-xs transition-colors hover:bg-slate-50 disabled:opacity-60"
             >
-              <svg
-                aria-hidden="true"
-                className="h-5 w-5 shrink-0"
-                viewBox="0 0 48 48"
-              >
+              <svg aria-hidden="true" className="h-5 w-5 shrink-0" viewBox="0 0 48 48">
                 <path
                   fill="#EA4335"
                   d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"
@@ -381,7 +333,7 @@ export function GoogleSheetsPanel({
                   d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"
                 />
               </svg>
-              <span>{isSigningIn ? 'Signing in…' : 'Sign in with Google'}</span>
+              <span>{isSigningInGoogle ? 'Signing in…' : 'Sign in with Google'}</span>
             </button>
           </div>
         </div>
@@ -391,13 +343,12 @@ export function GoogleSheetsPanel({
 
   return (
     <div className="space-y-6">
-      {/* Connected Account & Live Sheet Status */}
       <div className="rounded-lg border border-slate-200 bg-white p-6">
         <div className="flex flex-wrap items-start justify-between gap-4 border-b border-slate-200 pb-4">
           <div>
             <div className="flex items-center gap-2 text-emerald-700">
               <CheckCircle2 className="h-4 w-4 shrink-0" />
-              <span className="text-sm font-semibold">Google Sheets Connected</span>
+              <span className="text-sm font-semibold">Google Sheets &amp; Gmail Connected</span>
             </div>
             <p className="mt-1 text-sm text-slate-600">
               Signed in as{' '}
@@ -415,7 +366,7 @@ export function GoogleSheetsPanel({
 
           <button
             type="button"
-            onClick={() => void handleGoogleSignOut()}
+            onClick={() => void onGoogleSignOut()}
             className="rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0"
           >
             Disconnect Google
@@ -429,7 +380,7 @@ export function GoogleSheetsPanel({
                 htmlFor="backup-email"
                 className="block text-sm font-semibold text-slate-800"
               >
-                Backup &amp; Office Summary Email
+                System Admin, Backup &amp; Storage Email
               </label>
               <input
                 id="backup-email"
@@ -441,8 +392,8 @@ export function GoogleSheetsPanel({
                 className="mt-1.5 block w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-[#1f4e79] focus:outline-2 focus:outline-[#1f4e79]/20"
               />
               <p className="mt-1 text-xs text-slate-500">
-                Receives daily overdue reminder summaries and is recorded as the office backup
-                address.
+                Saved as System Admin, Reply-To, BCC backup copy, daily summary recipient, and
+                Google Sheet storage account.
               </p>
             </div>
 
@@ -547,7 +498,6 @@ export function GoogleSheetsPanel({
         )}
       </div>
 
-      {/* Live Sync Summary & Confirmed Actions */}
       <div className="rounded-lg border border-slate-200 bg-white p-6">
         <div className="flex flex-wrap items-baseline justify-between gap-4 border-b border-slate-200 pb-4">
           <div>
@@ -621,7 +571,6 @@ export function GoogleSheetsPanel({
         </div>
       </div>
 
-      {/* Explicit Confirmation Modal for Mutating Google Sheets Operations */}
       {pendingConfirm && (
         <div
           role="dialog"

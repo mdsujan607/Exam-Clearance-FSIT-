@@ -6,6 +6,7 @@ interface StudentFormViewProps {
   todayDisplay: string;
   todayIso: string;
   remindEveryDays: number;
+  backupEmail: string;
   onOpenAdmin: () => void;
 }
 
@@ -22,6 +23,7 @@ export function StudentFormView({
   todayDisplay,
   todayIso,
   remindEveryDays,
+  backupEmail,
   onOpenAdmin,
 }: StudentFormViewProps) {
   const [studentId, setStudentId] = useState('');
@@ -193,6 +195,12 @@ export function StudentFormView({
                       Notification Email
                     </dt>
                     <dd className="mt-1 text-sm text-slate-900">{receipt.email}</dd>
+                  </div>
+                  <div className="sm:col-span-2">
+                    <dt className="text-xs font-medium text-slate-500">
+                      FSIT System Admin &amp; Office Support
+                    </dt>
+                    <dd className="mt-1 text-sm text-slate-900">{backupEmail}</dd>
                   </div>
                 </dl>
 
@@ -447,7 +455,8 @@ export function StudentFormView({
                 <p className="mt-1 text-sm leading-relaxed text-slate-600">
                   If the committed due date passes while unpaid, reminder emails are sent
                   daily at 09:00 AM Dhaka time every {remindEveryDays} days until marked
-                  Paid.
+                  Paid. Office inquiries:{' '}
+                  <span className="font-medium text-slate-800">{backupEmail}</span>.
                 </p>
               </li>
             </ol>

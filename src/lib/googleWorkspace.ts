@@ -8,7 +8,10 @@ import {
 } from 'firebase/auth';
 import firebaseConfig from '../../firebase-applet-config.json';
 
-const SCOPES = ['https://www.googleapis.com/auth/spreadsheets'] as const;
+const SCOPES = [
+  'https://www.googleapis.com/auth/spreadsheets',
+  'https://www.googleapis.com/auth/gmail.send',
+] as const;
 
 const app = getApps().length ? getApps()[0] : initializeApp(firebaseConfig);
 const auth = getAuth(app);
@@ -17,7 +20,10 @@ const provider = new GoogleAuthProvider();
 for (const scope of SCOPES) {
   provider.addScope(scope);
 }
-provider.setCustomParameters({ prompt: 'select_account' });
+provider.setCustomParameters({
+  prompt: 'select_account',
+  login_hint: 'deanoffice-fsit@daffodilvarsity.edu.bd',
+});
 
 let isSigningIn = false;
 let cachedAccessToken: string | null = null;

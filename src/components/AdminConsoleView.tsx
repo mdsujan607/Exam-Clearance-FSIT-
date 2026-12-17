@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
+import type { User } from 'firebase/auth';
 import {
   Search,
   RefreshCw,
@@ -14,6 +15,12 @@ import {
   MessageSquare,
 } from 'lucide-react';
 import { GoogleSheetsPanel } from './GoogleSheetsPanel';
+import {
+  clearCachedGoogleToken,
+  initGoogleAuth,
+  signInWithGoogleSheets,
+  signOutGoogleSheets,
+} from '../lib/googleWorkspace';
 import type {
   AdminActionType,
   AdminAuthStatus,
@@ -53,14 +60,75 @@ export function AdminConsoleView({
   );
   const [busyRecordId, setBusyRecordId] = useState<string | null>(null);
   const [runningReminders, setRunningReminders] = useState(false);
+  const [confirmRunReminders, setConfirmRunReminders] = useState(false);
   const [pendingApproveRecord, setPendingApproveRecord] = useState<PermissionRecord | null>(null);
   const [copiedFormUrl, setCopiedFormUrl] = useState(false);
   const [followupRecord, setFollowupRecord] = useState<PermissionRecord | null>(null);
   const [followupTargetEmail, setFollowupTargetEmail] = useState('');
   const [followupMessage, setFollowupMessage] = useState('');
-  const [followupUseGateway, setFollowupUseGateway] = useState(false);
   const [sendingFollowup, setSendingFollowup] = useState(false);
   const [copiedSmsText, setCopiedSmsText] = useState(false);
+
+  const [googleUser, setGoogleUser] = useState<User | null>(null);
+  const [googleToken, setGoogleToken] = useState<string | null>(null);
+  const [isCheckingGoogleAuth, setIsCheckingGoogleAuth] = useState(true);
+  const [isSigningInGoogle, setIsSigningInGoogle] = useState(false);
+  const [googleAuthNotice, setGoogleAuthNotice] = useState<string | null>(null);
+
+  useEffect(() => {
+    const unsubscribe = initGoogleAuth(
+      (user, accessToken) => {
+        setGoogleUser(user);
+        setGoogleToken(accessToken);
+        setIsCheckingGoogleAuth(false);
+        setGoogleAuthNotice(null);
+      },
+      () => {
+        setGoogleUser(null);
+        setGoogleToken(null);
+        setIsCheckingGoogleAuth(false);
+      },
+    );
+    return () => unsubscribe();
+  }, []);
+
+  const handleGoogleSignIn = useCallback(async () => {
+    setIsSigningInGoogle(true);
+    setGoogleAuthNotice(null);
+    try {
+      const { user, accessToken } = await signInWithGoogleSheets();
+      setGoogleUser(user);
+      setGoogleToken(accessToken);
+      setStatusMessage({
+        text: `Connected Google account (${user.email || 'signed in'}) for Google Sheets & Gmail delivery.`,
+        tone: 'ok',
+      });
+    } catch (err) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : 'Google sign-in was cancelled or blocked by popup settings.';
+      setGoogleAuthNotice(msg);
+      setStatusMessage({ text: msg, tone: 'err' });
+    } finally {
+      setIsSigningInGoogle(false);
+    }
+  }, []);
+
+  const handleGoogleSignOut = useCallback(async () => {
+    await signOutGoogleSheets();
+    setGoogleUser(null);
+    setGoogleToken(null);
+    setGoogleAuthNotice(null);
+  }, []);
+
+  const handleGoogleTokenExpired = useCallback((message: string) => {
+    clearCachedGoogleToken();
+    setGoogleToken(null);
+    setGoogleUser(null);
+    setGoogleAuthNotice(message);
+    setStatusMessage({ text: message, tone: 'err' });
+  }, []);
 
   const loadAuthStatus = useCallback(async () => {
     try {
@@ -184,25 +252,44 @@ export function AdminConsoleView({
     setBusyRecordId(recordId);
     setStatusMessage(null);
     try {
+      const headers: Record<string, string> = {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      };
+      if (googleToken) {
+        headers['X-Google-Token'] = googleToken;
+      }
       const res = await fetch('/api/admin/action', {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
-        },
+        headers,
         body: JSON.stringify({ recordId, action }),
       });
       if (res.status === 401) {
         onUnauthorized();
         return;
       }
-      const data = (await res.json()) as { ok?: boolean; error?: string };
+      const data = (await res.json()) as {
+        ok?: boolean;
+        emailDelivery?: 'sent' | 'logged';
+        googleAuthExpired?: boolean;
+        error?: string;
+      };
       if (!res.ok || !data.ok) {
         setStatusMessage({ text: data.error || 'Action failed.', tone: 'err' });
         return;
       }
+      if (data.googleAuthExpired) {
+        handleGoogleTokenExpired(
+          'Approval was saved, but your Google session expired before Gmail could send the email. Sign in with Google again.',
+        );
+        await fetchRecords(query);
+        return;
+      }
       const labelMap: Record<AdminActionType, string> = {
-        approve: 'Approved and confirmation email queued.',
+        approve:
+          data.emailDelivery === 'sent'
+            ? 'Approved and confirmation email sent via Gmail.'
+            : 'Approved and logged in Email Outbox (sign in with Google to send via Gmail).',
         unapprove: 'Approval reverted to Pending.',
         paid: 'Marked Paid. Reminders stopped.',
         due: 'Marked Due.',
@@ -222,24 +309,46 @@ export function AdminConsoleView({
     setRunningReminders(true);
     setStatusMessage(null);
     try {
+      const headers: Record<string, string> = {
+        Authorization: `Bearer ${token}`,
+      };
+      if (googleToken) {
+        headers['X-Google-Token'] = googleToken;
+      }
       const res = await fetch('/api/admin/run-reminders', {
         method: 'POST',
-        headers: { Authorization: `Bearer ${token}` },
+        headers,
       });
       if (res.status === 401) {
         onUnauthorized();
         return;
       }
-      const data = (await res.json()) as { sent?: number; overdue?: string[]; error?: string };
+      const data = (await res.json()) as {
+        sent?: number;
+        gmailSentCount?: number;
+        googleAuthExpired?: boolean;
+        overdue?: string[];
+        error?: string;
+      };
       if (!res.ok) {
         setStatusMessage({ text: data.error || 'Failed to run reminder check.', tone: 'err' });
         return;
       }
       const sentCount = data.sent ?? 0;
+      const gmailCount = data.gmailSentCount ?? 0;
+      if (data.googleAuthExpired) {
+        handleGoogleTokenExpired(
+          `Checked records (${sentCount} logged in Outbox), but your Google session expired before Gmail could send. Sign in with Google again.`,
+        );
+        await fetchRecords(query);
+        return;
+      }
       setStatusMessage({
         text:
           sentCount > 0
-            ? `Sent ${sentCount} overdue reminder(s) and summary email.`
+            ? gmailCount > 0
+              ? `Sent ${gmailCount} email(s) via Gmail for ${sentCount} overdue reminder(s) and updated Outbox.`
+              : `Logged ${sentCount} overdue reminder(s) and summary in Email Outbox (sign in with Google to send via Gmail).`
             : 'Checked records: no new overdue reminders due right now.',
         tone: 'ok',
       });
@@ -248,6 +357,7 @@ export function AdminConsoleView({
       setStatusMessage({ text: 'Network error running reminders.', tone: 'err' });
     } finally {
       setRunningReminders(false);
+      setConfirmRunReminders(false);
     }
   }
 
@@ -451,9 +561,27 @@ export function AdminConsoleView({
         <div className="flex flex-wrap items-center gap-3 text-xs text-slate-600 font-mono-tabular">
           <span>Dhaka Date: {dashboard?.todayDisplay || '—'}</span>
           <span aria-hidden="true">·</span>
-          <span>Backup: {dashboard?.sheetSettings?.backupEmail || 'deanoffice-fsit@daffodilvarsity.edu.bd'}</span>
+          <span>
+            System Admin &amp; Backup:{' '}
+            {dashboard?.sheetSettings?.backupEmail || 'deanoffice-fsit@daffodilvarsity.edu.bd'}
+          </span>
           <span aria-hidden="true">·</span>
           <span>Reminder Cycle: Every {dashboard?.remindEveryDays ?? 3} days at 09:00 AM</span>
+          <span aria-hidden="true">·</span>
+          {googleToken ? (
+            <span className="font-sans font-medium text-emerald-700 whitespace-nowrap shrink-0">
+              Google Connected ({googleUser?.email || 'Gmail & Sheets'})
+            </span>
+          ) : !isCheckingGoogleAuth ? (
+            <button
+              type="button"
+              onClick={() => void handleGoogleSignIn()}
+              disabled={isSigningInGoogle}
+              className="font-sans rounded border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-60 whitespace-nowrap shrink-0"
+            >
+              {isSigningInGoogle ? 'Signing in…' : 'Sign in with Google'}
+            </button>
+          ) : null}
         </div>
       </div>
 
@@ -556,7 +684,7 @@ export function AdminConsoleView({
           </button>
           <button
             type="button"
-            onClick={() => void handleRunReminders()}
+            onClick={() => setConfirmRunReminders(true)}
             disabled={runningReminders}
             className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap shrink-0"
           >
@@ -806,7 +934,6 @@ export function AdminConsoleView({
                                   onClick={() => {
                                     setFollowupRecord(r);
                                     setFollowupTargetEmail(r.email);
-                                    setFollowupUseGateway(Boolean(dashboard?.smsGatewayDomain));
                                     setCopiedSmsText(false);
                                     setFollowupMessage(
                                       `FSIT Exam Office: Dear Student (${r.studentId}), your due payment of ${r.due} BDT was due on ${r.dueDate} and is still unpaid. Please pay immediately and contact FSIT Office.`,
@@ -835,6 +962,14 @@ export function AdminConsoleView({
           sheetSettings={dashboard.sheetSettings}
           totalRecords={allRecords.length}
           unsyncedCount={unsyncedCount}
+          googleUser={googleUser}
+          googleToken={googleToken}
+          isCheckingGoogleAuth={isCheckingGoogleAuth}
+          isSigningInGoogle={isSigningInGoogle}
+          googleAuthNotice={googleAuthNotice}
+          onGoogleSignIn={handleGoogleSignIn}
+          onGoogleSignOut={handleGoogleSignOut}
+          onGoogleTokenExpired={handleGoogleTokenExpired}
           onAdminUnauthorized={onUnauthorized}
           onRefreshDashboard={() => fetchRecords(query)}
         />
@@ -892,7 +1027,7 @@ export function AdminConsoleView({
                           mail.deliveryStatus === 'sent' ? 'text-emerald-700' : 'text-slate-500'
                         }
                       >
-                        {mail.deliveryStatus === 'sent' ? 'Sent via SMTP' : 'Logged in Outbox'}
+                        {mail.deliveryStatus === 'sent' ? 'Sent via Gmail' : 'Logged in Outbox'}
                       </span>
                     </div>
                     <span className="text-xs text-slate-500 font-mono-tabular">
@@ -1013,27 +1148,25 @@ export function AdminConsoleView({
                 />
               </div>
 
-              {dashboard?.smsGatewayDomain && (
-                <label className="flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={followupUseGateway}
-                    onChange={(e) => setFollowupUseGateway(e.target.checked)}
-                    className="h-4 w-4 rounded border-slate-300 text-[#1f4e79]"
-                  />
+              {!googleToken ? (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-slate-200 bg-slate-50 px-3 py-2.5 text-xs text-slate-700">
                   <span>
-                    Also dispatch to SMS Email Gateway (
-                    {followupRecord.phone.replace(/[^0-9]/g, '')}@{dashboard.smsGatewayDomain})
+                    Sign in with Google to send this directly through Gmail without SMTP
+                    passwords, or use Copy SMS Text / Open Email App.
                   </span>
-                </label>
-              )}
-
-              {!dashboard?.smtpConfigured && (
-                <p className="text-xs text-slate-600">
-                  Note: Configure <span className="font-mono-tabular">SMTP_HOST</span>,{' '}
-                  <span className="font-mono-tabular">SMTP_USER</span>, and{' '}
-                  <span className="font-mono-tabular">SMTP_PASS</span> in Render environment
-                  variables for automatic email delivery, or use Open Email App below.
+                  <button
+                    type="button"
+                    disabled={isSigningInGoogle}
+                    onClick={() => void handleGoogleSignIn()}
+                    className="rounded border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-800 hover:bg-slate-100 disabled:opacity-60 whitespace-nowrap shrink-0"
+                  >
+                    {isSigningInGoogle ? 'Signing in…' : 'Sign in with Google'}
+                  </button>
+                </div>
+              ) : (
+                <p className="text-xs text-emerald-700">
+                  Will send directly from Gmail ({googleUser?.email || 'connected account'}) and
+                  update Last Reminder date.
                 </p>
               )}
             </div>
@@ -1079,17 +1212,20 @@ export function AdminConsoleView({
                     setSendingFollowup(true);
                     setStatusMessage(null);
                     try {
+                      const headers: Record<string, string> = {
+                        'Content-Type': 'application/json',
+                        Authorization: `Bearer ${token}`,
+                      };
+                      if (googleToken) {
+                        headers['X-Google-Token'] = googleToken;
+                      }
                       const res = await fetch('/api/admin/followup', {
                         method: 'POST',
-                        headers: {
-                          'Content-Type': 'application/json',
-                          Authorization: `Bearer ${token}`,
-                        },
+                        headers,
                         body: JSON.stringify({
                           recordId: followupRecord.id,
                           targetEmail: followupTargetEmail,
                           message: followupMessage,
-                          includeSmsGateway: followupUseGateway,
                         }),
                       });
                       if (res.status === 401) {
@@ -1099,6 +1235,8 @@ export function AdminConsoleView({
                       const data = (await res.json()) as {
                         ok?: boolean;
                         deliveryStatus?: string;
+                        googleAuthExpired?: boolean;
+                        gmailError?: string;
                         error?: string;
                       };
                       if (!res.ok || !data.ok) {
@@ -1108,13 +1246,21 @@ export function AdminConsoleView({
                         });
                         return;
                       }
-                      setStatusMessage({
-                        text:
-                          data.deliveryStatus === 'sent'
-                            ? `Follow-up SMS/email sent to ${followupTargetEmail}.`
-                            : `Follow-up recorded in Email Outbox and Last Reminder updated for ${followupRecord.studentId}.`,
-                        tone: 'ok',
-                      });
+                      if (data.googleAuthExpired) {
+                        handleGoogleTokenExpired(
+                          `Follow-up saved in Outbox, but your Google session expired before Gmail could send. Sign in with Google again.`,
+                        );
+                      } else {
+                        setStatusMessage({
+                          text:
+                            data.deliveryStatus === 'sent'
+                              ? `Follow-up SMS/email sent via Gmail to ${followupTargetEmail}.`
+                              : data.gmailError
+                                ? `Logged in Email Outbox (Gmail error: ${data.gmailError}).`
+                                : `Follow-up recorded in Email Outbox and Last Reminder updated for ${followupRecord.studentId}.`,
+                          tone: data.gmailError ? 'err' : 'ok',
+                        });
+                      }
                       setFollowupRecord(null);
                       await fetchRecords(query);
                     } catch {
@@ -1128,9 +1274,58 @@ export function AdminConsoleView({
                   }}
                   className="rounded-md bg-[#1f4e79] px-4 py-2 text-xs font-semibold text-white hover:bg-[#163a5c] disabled:opacity-60"
                 >
-                  {sendingFollowup ? 'Sending…' : 'Send Follow-up'}
+                  {sendingFollowup
+                    ? 'Sending…'
+                    : googleToken
+                      ? 'Send via Gmail'
+                      : 'Log Follow-up'}
                 </button>
               </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Confirmation dialog for running overdue reminders */}
+      {confirmRunReminders && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="reminders-confirm-title"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4"
+        >
+          <div className="w-full max-w-md rounded-lg border border-slate-200 bg-white p-6 shadow-lg">
+            <h2 id="reminders-confirm-title" className="text-lg font-bold text-slate-900">
+              Send Overdue Payment Reminders?
+            </h2>
+            <p className="mt-2 text-sm leading-relaxed text-slate-600">
+              Check all unpaid submissions whose due payment date has passed (every{' '}
+              {dashboard?.remindEveryDays ?? 3} days){' '}
+              {googleToken
+                ? `and dispatch reminder emails via Gmail (${googleUser?.email || 'connected account'}) plus the office backup summary to ${dashboard?.sheetSettings?.backupEmail || 'deanoffice-fsit@daffodilvarsity.edu.bd'}?`
+                : `and record reminder notices in Email Outbox? (Sign in with Google first to send emails automatically via Gmail.)`}
+            </p>
+            <div className="mt-6 flex items-center justify-end gap-3">
+              <button
+                type="button"
+                disabled={runningReminders}
+                onClick={() => setConfirmRunReminders(false)}
+                className="rounded-md border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={runningReminders}
+                onClick={() => void handleRunReminders()}
+                className="rounded-md bg-[#1f4e79] px-4 py-2 text-sm font-semibold text-white hover:bg-[#163a5c] disabled:opacity-60"
+              >
+                {runningReminders
+                  ? 'Sending…'
+                  : googleToken
+                    ? 'Check & Send via Gmail'
+                    : 'Check & Log Reminders'}
+              </button>
             </div>
           </div>
         </div>

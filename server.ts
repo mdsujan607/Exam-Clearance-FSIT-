@@ -3,7 +3,6 @@ import express, { type Request, type Response, type NextFunction } from 'express
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import nodemailer from 'nodemailer';
 import { createServer as createViteServer } from 'vite';
 import {
   DEPTS,
@@ -80,13 +79,15 @@ function readStore(): StoreData {
     fs.mkdirSync(DATA_DIR, { recursive: true });
   }
   if (!fs.existsSync(STORE_PATH)) {
-    return {
+    const initial: StoreData = {
       adminPinHash: null,
       records: [],
       emails: [],
       lastAutoReminderDate: null,
       sheetSettings: defaultSheetSettings(),
     };
+    writeStore(initial);
+    return initial;
   }
   try {
     const raw = fs.readFileSync(STORE_PATH, 'utf8');
@@ -306,40 +307,63 @@ function getGoogleErrorMessage(data: Record<string, unknown>, fallback: string):
   return errObj?.message || fallback;
 }
 
-function isSmtpConfigured(): boolean {
-  return Boolean(
-    process.env.SMTP_HOST?.trim() &&
-      process.env.SMTP_USER?.trim() &&
-      process.env.SMTP_PASS?.trim(),
-  );
-}
-
-async function dispatchEmail(
+async function sendViaGmailApi(
+  googleToken: string,
   to: string,
   subject: string,
   text: string,
-): Promise<'sent' | 'logged'> {
-  if (!isSmtpConfigured()) {
-    return 'logged';
+  options?: { replyTo?: string; bcc?: string },
+): Promise<{ sent: boolean; authExpired?: boolean; error?: string }> {
+  if (!googleToken) {
+    return { sent: false };
   }
+  const cleanTo = to.replace(/[\r\n]+/g, ' ').trim();
+  const cleanSubject = subject.replace(/[\r\n]+/g, ' ').trim();
+  const cleanReplyTo = options?.replyTo?.replace(/[\r\n]+/g, ' ').trim() || '';
+  const cleanBcc = options?.bcc?.replace(/[\r\n]+/g, ' ').trim() || '';
+  const encodedSubject = `=?UTF-8?B?${Buffer.from(cleanSubject, 'utf8').toString('base64')}?=`;
+  const headers = [
+    `To: ${cleanTo}`,
+    ...(cleanReplyTo ? [`Reply-To: ${cleanReplyTo}`] : []),
+    ...(cleanBcc && cleanBcc.toLowerCase() !== cleanTo.toLowerCase() ? [`Bcc: ${cleanBcc}`] : []),
+    `Subject: ${encodedSubject}`,
+    'MIME-Version: 1.0',
+    'Content-Type: text/plain; charset="UTF-8"',
+    'Content-Transfer-Encoding: 8bit',
+    '',
+    text,
+  ];
+  const mime = headers.join('\r\n');
+  const raw = Buffer.from(mime, 'utf8').toString('base64url');
+
   try {
-    const transporter = nodemailer.createTransport({
-      host: process.env.SMTP_HOST!.trim(),
-      port: Number(process.env.SMTP_PORT) || 587,
-      secure: Number(process.env.SMTP_PORT) === 465,
-      auth: {
-        user: process.env.SMTP_USER!.trim(),
-        pass: process.env.SMTP_PASS!.trim(),
+    const resp = await fetch('https://gmail.googleapis.com/gmail/v1/users/me/messages/send', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${googleToken}`,
+        'Content-Type': 'application/json',
       },
+      body: JSON.stringify({ raw }),
     });
-    const fromAddr =
-      process.env.SMTP_FROM?.trim() ||
-      `FSIT Exam Office <${process.env.SMTP_USER!.trim()}>`;
-    await transporter.sendMail({ from: fromAddr, to, subject, text });
-    return 'sent';
+    if (resp.status === 401) {
+      return { sent: false, authExpired: true, error: 'Google session expired.' };
+    }
+    if (!resp.ok) {
+      let data: Record<string, unknown> = {};
+      try {
+        data = (await resp.json()) as Record<string, unknown>;
+      } catch {
+        data = {};
+      }
+      return {
+        sent: false,
+        error: getGoogleErrorMessage(data, 'Gmail API rejected message.'),
+      };
+    }
+    return { sent: true };
   } catch (err) {
-    console.error('SMTP delivery failed:', err);
-    return 'logged';
+    console.error('Gmail API send failed:', err);
+    return { sent: false, error: 'Network error calling Gmail API.' };
   }
 }
 
@@ -658,8 +682,6 @@ async function startServer() {
       todayIso: formatDhakaIso(),
       todayDisplay: formatDhakaDate(),
       remindEveryDays: REMIND_EVERY_DAYS,
-      smtpConfigured: isSmtpConfigured(),
-      smsGatewayDomain: process.env.SMS_GATEWAY_DOMAIN?.trim() || '',
       records: out,
       emails: store.emails.slice(0, 100),
       lastAutoReminderDate: store.lastAutoReminderDate,
@@ -712,9 +734,23 @@ async function startServer() {
         return { updated: rec, emailEntry: createdEmail };
       });
 
-      if (emailEntry && isSmtpConfigured()) {
-        const status = await dispatchEmail(emailEntry.to, emailEntry.subject, emailEntry.body);
-        if (status === 'sent') {
+      const googleToken = getGoogleToken(req);
+      let emailDelivery: 'sent' | 'logged' = 'logged';
+      let googleAuthExpired = false;
+      if (emailEntry && googleToken) {
+        const adminEmail =
+          readStore().sheetSettings.backupEmail || DEFAULT_BACKUP_EMAIL;
+        const resGmail = await sendViaGmailApi(
+          googleToken,
+          emailEntry.to,
+          emailEntry.subject,
+          emailEntry.body,
+          { replyTo: adminEmail, bcc: adminEmail },
+        );
+        if (resGmail.authExpired) {
+          googleAuthExpired = true;
+        } else if (resGmail.sent) {
+          emailDelivery = 'sent';
           await withLock(() => {
             const store = readStore();
             const found = store.emails.find((e) => e.id === emailEntry.id);
@@ -724,28 +760,45 @@ async function startServer() {
         }
       }
 
-      res.json({ ok: true, record: updated });
+      res.json({ ok: true, record: updated, emailDelivery, googleAuthExpired });
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Action failed.';
       res.status(404).json({ error: msg });
     }
   });
 
-  app.post('/api/admin/run-reminders', requireAdmin, async (_req, res) => {
-    const { summary, toSend } = await withLock(() => {
+  app.post('/api/admin/run-reminders', requireAdmin, async (req, res) => {
+    const googleToken = getGoogleToken(req);
+    const { summary, toSend, adminEmail } = await withLock(() => {
       const store = readStore();
       const beforeIds = new Set(store.emails.map((e) => e.id));
       const resSummary = executeReminders(store);
       const newEmails = store.emails.filter((e) => !beforeIds.has(e.id));
       writeStore(store);
-      return { summary: resSummary, toSend: newEmails };
+      return {
+        summary: resSummary,
+        toSend: newEmails,
+        adminEmail: store.sheetSettings.backupEmail || DEFAULT_BACKUP_EMAIL,
+      };
     });
 
-    if (isSmtpConfigured() && toSend.length > 0) {
+    let gmailSentCount = 0;
+    let googleAuthExpired = false;
+    if (googleToken && toSend.length > 0) {
       const sentIds: string[] = [];
       for (const mail of toSend) {
-        const status = await dispatchEmail(mail.to, mail.subject, mail.body);
-        if (status === 'sent') sentIds.push(mail.id);
+        const gmailRes = await sendViaGmailApi(googleToken, mail.to, mail.subject, mail.body, {
+          replyTo: adminEmail,
+          bcc: mail.kind === 'summary' ? undefined : adminEmail,
+        });
+        if (gmailRes.authExpired) {
+          googleAuthExpired = true;
+          break;
+        }
+        if (gmailRes.sent) {
+          sentIds.push(mail.id);
+          gmailSentCount += 1;
+        }
       }
       if (sentIds.length > 0) {
         await withLock(() => {
@@ -758,7 +811,7 @@ async function startServer() {
       }
     }
 
-    res.json(summary);
+    res.json({ ...summary, gmailSentCount, googleAuthExpired });
   });
 
   app.post('/api/admin/followup', requireAdmin, async (req, res) => {
@@ -766,7 +819,6 @@ async function startServer() {
     const message = typeof req.body?.message === 'string' ? req.body.message.trim() : '';
     const targetEmailRaw =
       typeof req.body?.targetEmail === 'string' ? req.body.targetEmail.trim().toLowerCase() : '';
-    const includeSmsGateway = req.body?.includeSmsGateway === true;
 
     if (!recordId || !message || message.length > 1000) {
       res.status(400).json({ error: 'Provide a valid follow-up message (1–1000 characters).' });
@@ -787,17 +839,24 @@ async function startServer() {
     }
 
     const subject = `SMS Follow-up: Due Payment (${rec.due} BDT) - ${rec.studentId}`;
-    const gatewayDomain = process.env.SMS_GATEWAY_DOMAIN?.trim() || '';
-    const digitsPhone = rec.phone.replace(/[^0-9]/g, '');
-    const recipients = [recipientEmail];
-    if (includeSmsGateway && gatewayDomain && digitsPhone.length >= 10) {
-      recipients.push(`${digitsPhone}@${gatewayDomain}`);
-    }
-
+    const googleToken = getGoogleToken(req);
+    const adminEmail = snapshot.sheetSettings.backupEmail || DEFAULT_BACKUP_EMAIL;
     let deliveryStatus: 'sent' | 'logged' = 'logged';
-    for (const toAddr of recipients) {
-      const status = await dispatchEmail(toAddr, subject, message);
-      if (status === 'sent') deliveryStatus = 'sent';
+    let googleAuthExpired = false;
+    let gmailError: string | undefined;
+
+    if (googleToken) {
+      const gmailRes = await sendViaGmailApi(googleToken, recipientEmail, subject, message, {
+        replyTo: adminEmail,
+        bcc: adminEmail,
+      });
+      if (gmailRes.authExpired) {
+        googleAuthExpired = true;
+      } else if (gmailRes.sent) {
+        deliveryStatus = 'sent';
+      } else if (gmailRes.error) {
+        gmailError = gmailRes.error;
+      }
     }
 
     const logged = await withLock(() => {
@@ -805,7 +864,7 @@ async function startServer() {
       const targetRec = store.records.find((r) => r.id === recordId);
       if (!targetRec) throw new Error('Record not found.');
       const entry = recordEmail(store, {
-        to: recipients.join(', '),
+        to: recipientEmail,
         subject,
         body: message,
         kind: 'followup',
@@ -819,7 +878,7 @@ async function startServer() {
       return entry;
     });
 
-    res.json({ ok: true, deliveryStatus, entry: logged });
+    res.json({ ok: true, deliveryStatus, googleAuthExpired, gmailError, entry: logged });
   });
 
   app.post('/api/admin/sheet-settings', requireAdmin, async (req, res) => {

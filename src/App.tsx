@@ -20,10 +20,12 @@ export default function App() {
     todayDisplay: string;
     todayIso: string;
     remindEveryDays: number;
+    backupEmail: string;
   }>({
     todayDisplay: '',
     todayIso: '',
     remindEveryDays: 3,
+    backupEmail: 'deanoffice-fsit@daffodilvarsity.edu.bd',
   });
 
   useEffect(() => {
@@ -42,6 +44,7 @@ export default function App() {
             todayDisplay: data.todayDisplay || '',
             todayIso: data.todayIso || '',
             remindEveryDays: Number(data.remindEveryDays) || 3,
+            backupEmail: data.backupEmail || 'deanoffice-fsit@daffodilvarsity.edu.bd',
           });
         }
       })
@@ -141,6 +144,7 @@ export default function App() {
             todayDisplay={meta.todayDisplay}
             todayIso={meta.todayIso}
             remindEveryDays={meta.remindEveryDays}
+            backupEmail={meta.backupEmail}
             onOpenAdmin={() => navigate('admin')}
           />
         )}
@@ -163,7 +167,9 @@ export default function App() {
       <footer className="border-t border-slate-200 bg-white py-4">
         <div className="mx-auto flex max-w-[1400px] flex-wrap items-center justify-between gap-2 px-4 text-xs text-slate-500 sm:px-6 lg:px-8">
           <span>Faculty of Science and Information Technology (FSIT) · Summer 2026</span>
-          <span>Timezone: Asia/Dhaka</span>
+          <span>
+            System Admin &amp; Backup: {meta.backupEmail} · Timezone: Asia/Dhaka
+          </span>
         </div>
       </footer>
     </div>

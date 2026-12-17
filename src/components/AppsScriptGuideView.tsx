@@ -88,22 +88,19 @@ export function AppsScriptGuideView({
             </li>
             <li>
               <strong className="text-slate-900">3. Environment Variables:</strong> Set{' '}
-              <span className="font-mono-tabular text-xs">ADMIN_PIN</span>,{' '}
+              <span className="font-mono-tabular text-xs">ADMIN_PIN</span> and{' '}
               <span className="font-mono-tabular text-xs">
                 ADMIN_EMAIL=deanoffice-fsit@daffodilvarsity.edu.bd
-              </span>
-              , and for live email/SMS-via-email delivery set{' '}
-              <span className="font-mono-tabular text-xs">SMTP_HOST</span>,{' '}
-              <span className="font-mono-tabular text-xs">SMTP_PORT</span>,{' '}
-              <span className="font-mono-tabular text-xs">SMTP_USER</span>, and{' '}
-              <span className="font-mono-tabular text-xs">SMTP_PASS</span>.
+              </span>{' '}
+              in Render (no SMTP passwords needed—emails send directly through your signed-in
+              Gmail account).
             </li>
             <li>
               <strong className="text-slate-900">4. Google Sign-In Domain:</strong> Add your
               Render URL (e.g.{' '}
               <span className="font-mono-tabular text-xs">https://your-app.onrender.com</span>)
-              to Firebase Authentication → Authorized Domains so Google Sheets sign-in works on
-              your live Render domain.
+              to Firebase Authentication → Authorized Domains so Google Sheets &amp; Gmail
+              sign-in works on your live Render domain.
             </li>
           </ul>
         </section>

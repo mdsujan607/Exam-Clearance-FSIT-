@@ -71,8 +71,6 @@ export interface AdminDashboardResponse {
   todayIso: string;
   todayDisplay: string;
   remindEveryDays: number;
-  smtpConfigured: boolean;
-  smsGatewayDomain: string;
   records: PermissionRecord[];
   emails: EmailLogEntry[];
   lastAutoReminderDate: string | null;
