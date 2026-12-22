@@ -1122,7 +1122,9 @@ export function AdminConsoleView({
                               onClick={() => {
                                 setEditingSemesterRecord(r);
                                 setRecordSemesterDraft(
-                                  r.semesterName || dashboard?.semesterName || 'Fall Registration',
+                                  r.semesterName ||
+                                    dashboard?.semesterName ||
+                                    'Fall 2026 [Final Exam]',
                                 );
                               }}
                               className="rounded p-0.5 text-slate-400 hover:bg-slate-100 hover:text-[#1f4e79]"
@@ -1302,6 +1304,8 @@ export function AdminConsoleView({
         <GoogleSheetsPanel
           adminToken={token}
           sheetSettings={dashboard.sheetSettings}
+          semesterName={dashboard.semesterName}
+          semesterOptions={dashboard.semesterOptions}
           totalRecords={allRecords.length}
           unsyncedCount={unsyncedCount}
           googleUser={googleUser}

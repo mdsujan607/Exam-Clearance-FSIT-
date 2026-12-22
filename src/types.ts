@@ -3,10 +3,8 @@ export const DEPTS = ['CSE', 'SWE', 'CIS', 'MCT', 'ITM', 'RME', 'AIDE'] as const
 export type DeptCode = (typeof DEPTS)[number];
 
 export const SEMESTER_PRESETS = [
-  'Fall Registration',
-  'Fall Final',
-  'Spring Registration',
-  'Spring Final',
+  'Fall 2026 [Final Exam]',
+  'Spring 2027 (Registration)',
 ] as const;
 
 export type PermissionStatus = 'Pending' | 'Approved';
@@ -78,6 +76,8 @@ export interface SheetMetadataResponse {
   tabs: SheetTabInfo[];
   selectedTab: string;
   sheetRowCount: number;
+  totalSheetRows?: number;
+  tabDataCounts?: Record<string, number>;
 }
 
 export interface AdminAuthStatus {

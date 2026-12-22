@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import type { User } from 'firebase/auth';
 import {
   AlertCircle,
@@ -196,6 +196,8 @@ function doPost(e) {
 interface GoogleSheetsPanelProps {
   adminToken: string;
   sheetSettings: SheetSettings;
+  semesterName: string;
+  semesterOptions: string[];
   totalRecords: number;
   unsyncedCount: number;
   googleUser: User | null;
@@ -222,6 +224,8 @@ interface PendingConfirm {
 export function GoogleSheetsPanel({
   adminToken,
   sheetSettings,
+  semesterName,
+  semesterOptions,
   totalRecords,
   unsyncedCount,
   googleUser,
@@ -240,7 +244,10 @@ export function GoogleSheetsPanel({
   const [selectedTab, setSelectedTab] = useState(sheetSettings.sheetName);
   const [webhookUrl, setWebhookUrl] = useState(sheetSettings.webhookUrl || '');
   const [webhookBusy, setWebhookBusy] = useState(false);
-  const [webhookMsg, setWebhookMsg] = useState<{ text: string; tone: 'ok' | 'err' } | null>(null);
+  const [webhookMsg, setWebhookMsg] = useState<{ text: string; tone: 'ok' | 'err' | 'warn' } | null>(
+    null,
+  );
+  const [scriptOutdated, setScriptOutdated] = useState(false);
   const [copiedScript, setCopiedScript] = useState(false);
   const [showScriptCode, setShowScriptCode] = useState(false);
 
@@ -250,6 +257,7 @@ export function GoogleSheetsPanel({
   const [mutating, setMutating] = useState(false);
   const [panelMsg, setPanelMsg] = useState<{ text: string; tone: 'ok' | 'err' } | null>(null);
   const [pendingConfirm, setPendingConfirm] = useState<PendingConfirm | null>(null);
+  const autoSyncedKeyRef = useRef<string | null>(null);
 
   useEffect(() => {
     setBackupEmail(sheetSettings.backupEmail);
@@ -286,6 +294,7 @@ export function GoogleSheetsPanel({
         appended?: number;
         updated?: number;
         total?: number;
+        scriptOutdated?: boolean;
       };
       if (!res.ok || !data.ok) {
         setWebhookMsg({ text: data.error || 'Auto-backup request failed.', tone: 'err' });
@@ -299,10 +308,19 @@ export function GoogleSheetsPanel({
           tone: 'ok',
         });
       } else if (mode === 'test') {
-        setWebhookMsg({
-          text: 'Connection verified. Your Google Sheet is ready to receive student form submissions automatically.',
-          tone: 'ok',
-        });
+        if (data.scriptOutdated) {
+          setScriptOutdated(true);
+          setWebhookMsg({
+            text: 'Sheet connection works, but your deployed Apps Script is an older version without Google Drive PDF upload. Click "Show Setup Script", paste the updated code, and deploy a New version to store submitted PDFs in Google Drive.',
+            tone: 'warn',
+          });
+        } else {
+          setScriptOutdated(false);
+          setWebhookMsg({
+            text: 'Connection verified. Your Google Sheet and Drive PDF backup webhook are up to date.',
+            tone: 'ok',
+          });
+        }
       } else {
         setWebhookMsg({
           text: `Backed up ${data.total ?? 0} record(s) to Google Sheet (${data.appended ?? 0} added, ${data.updated ?? 0} updated).`,
@@ -315,6 +333,76 @@ export function GoogleSheetsPanel({
     } finally {
       setWebhookBusy(false);
     }
+  }
+
+  function renderOverviewStrip() {
+    const active = Boolean(sheetSettings.webhookUrl?.trim());
+    const driveUrl = sheetSettings.driveFolderUrl || DEFAULT_DRIVE_FOLDER_URL;
+    const sheetUrl = metadata?.spreadsheetUrl || sheetSettings.spreadsheetUrl;
+    return (
+      <div className="grid grid-cols-1 gap-4 rounded-lg border border-slate-200 bg-white p-5 md:grid-cols-3">
+        <div className="space-y-1">
+          <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+            Selected Google Sheet
+          </p>
+          <p className="truncate text-sm font-semibold text-slate-900">
+            {metadata?.title || 'FSIT Exam Permission Sheet'}
+          </p>
+          <p className="text-xs text-slate-600">
+            Tab: <span className="font-medium text-slate-800">{selectedTab || sheetSettings.sheetName}</span>
+            {' · '}
+            <a
+              href={sheetUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-0.5 font-medium text-[#1f4e79] hover:underline"
+            >
+              Open Sheet
+              <ExternalLink className="h-3 w-3" />
+            </a>
+          </p>
+        </div>
+
+        <div className="space-y-1 border-t border-slate-100 pt-3 md:border-l md:border-t-0 md:pl-5 md:pt-0">
+          <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+            Drive PDF Backup Folder
+          </p>
+          <a
+            href={driveUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex items-center gap-1 text-sm font-semibold text-[#1f4e79] hover:underline"
+          >
+            Open Drive Folder
+            <ExternalLink className="h-3.5 w-3.5" />
+          </a>
+          <p className="text-xs text-slate-600">
+            Saved as <span className="font-mono-tabular">ID, Semester.pdf</span> · linked in col 15
+          </p>
+        </div>
+
+        <div className="space-y-1 border-t border-slate-100 pt-3 md:border-l md:border-t-0 md:pl-5 md:pt-0">
+          <div className="flex items-center justify-between gap-2">
+            <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+              Active Semesters &amp; Auto-Sync
+            </p>
+            <span
+              className={`text-[11px] font-semibold whitespace-nowrap ${
+                active ? 'text-emerald-700' : 'text-amber-700'
+              }`}
+            >
+              {active ? 'Auto-sync active' : 'Not configured'}
+            </span>
+          </div>
+          <p className="text-xs font-medium text-slate-800 leading-relaxed">
+            {semesterOptions.length > 0 ? semesterOptions.join(' · ') : semesterName}
+          </p>
+          <p className="text-xs text-slate-500">
+            Student form shows: <span className="font-medium text-slate-700">{semesterName}</span>
+          </p>
+        </div>
+      </div>
+    );
   }
 
   function renderAutoBackupCard() {
@@ -442,10 +530,24 @@ export function GoogleSheetsPanel({
               className={`rounded-md border px-3.5 py-2.5 text-sm ${
                 webhookMsg.tone === 'ok'
                   ? 'border-emerald-200 bg-emerald-50 text-emerald-900'
-                  : 'border-red-200 bg-red-50 text-red-900'
+                  : webhookMsg.tone === 'warn'
+                    ? 'border-amber-200 bg-amber-50 text-amber-900'
+                    : 'border-red-200 bg-red-50 text-red-900'
               }`}
             >
               {webhookMsg.text}
+            </div>
+          )}
+
+          {scriptOutdated && !webhookMsg && (
+            <div
+              role="alert"
+              className="rounded-md border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs leading-relaxed text-amber-900"
+            >
+              Update required for Google Drive PDF uploads: click{' '}
+              <strong>Show Setup Script</strong>, copy the latest script into Apps Script, then{' '}
+              <strong>Deploy → Manage deployments → Edit → New version → Deploy</strong> and approve
+              Drive access.
             </div>
           )}
 
@@ -586,12 +688,31 @@ export function GoogleSheetsPanel({
         onAdminUnauthorized();
         return;
       }
-      const data = (await res.json()) as { error?: string };
+      const data = (await res.json()) as {
+        error?: string;
+        autoSynced?: boolean;
+        autoSyncAppended?: number;
+        autoSyncUpdated?: number;
+        autoSyncError?: string;
+      };
       if (!res.ok) {
         setPanelMsg({ text: data.error || 'Failed to save settings.', tone: 'err' });
         return;
       }
-      setPanelMsg({ text: 'Backup email and Google Sheet link saved.', tone: 'ok' });
+      if (data.autoSynced) {
+        setPanelMsg({
+          text: `Saved settings and automatically synced to Google Sheet (${data.autoSyncAppended ?? 0} added, ${data.autoSyncUpdated ?? 0} updated).`,
+          tone: 'ok',
+        });
+      } else if (data.autoSyncError) {
+        setPanelMsg({
+          text: `Settings saved, but auto-sync reported: ${data.autoSyncError}`,
+          tone: 'err',
+        });
+      } else {
+        setPanelMsg({ text: 'Backup email and Google Sheet link saved.', tone: 'ok' });
+      }
+      autoSyncedKeyRef.current = null;
       await onRefreshDashboard();
       if (googleToken) {
         await inspectSpreadsheet(googleToken, spreadsheetUrl, selectedTab);
@@ -687,6 +808,69 @@ export function GoogleSheetsPanel({
     }
   }
 
+  // Automatically push records to the selected Google Sheet once per session when connected
+  useEffect(() => {
+    if (!googleToken || !metadata || mutating || inspecting || totalRecords === 0) return;
+    const allSheetRows = metadata.totalSheetRows ?? metadata.sheetRowCount;
+    const needsSync = unsyncedCount > 0 || allSheetRows === 0;
+    if (!needsSync) return;
+
+    const syncKey = `${metadata.spreadsheetId}|${totalRecords}|${unsyncedCount}`;
+    if (autoSyncedKeyRef.current === syncKey) return;
+    autoSyncedKeyRef.current = syncKey;
+
+    let cancelled = false;
+    (async () => {
+      try {
+        const res = await fetch('/api/admin/sheets/sync', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${adminToken}`,
+            'X-Google-Token': googleToken,
+          },
+          body: JSON.stringify({
+            spreadsheetUrl: metadata.spreadsheetUrl,
+            sheetName: metadata.selectedTab,
+          }),
+        });
+        if (!res.ok || cancelled) return;
+        const data = (await res.json()) as {
+          appended?: number;
+          updated?: number;
+          tabsSynced?: string[];
+        };
+        if (cancelled) return;
+        const tabsText =
+          Array.isArray(data.tabsSynced) && data.tabsSynced.length > 0
+            ? ` (${data.tabsSynced.join(', ')})`
+            : '';
+        setPanelMsg({
+          text: `Automatically synced ${data.appended ?? 0} new / ${data.updated ?? 0} updated row(s) to Google Sheet${tabsText}.`,
+          tone: 'ok',
+        });
+        await onRefreshDashboard();
+        await inspectSpreadsheet(googleToken, metadata.spreadsheetUrl, metadata.selectedTab);
+      } catch {
+        // Silent; admin can still trigger manual sync button
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    adminToken,
+    googleToken,
+    inspectSpreadsheet,
+    inspecting,
+    metadata,
+    mutating,
+    onRefreshDashboard,
+    totalRecords,
+    unsyncedCount,
+  ]);
+
   if (isCheckingGoogleAuth) {
     return (
       <div className="rounded-lg border border-slate-200 bg-white p-6">
@@ -699,6 +883,7 @@ export function GoogleSheetsPanel({
   if (!googleToken) {
     return (
       <div className="space-y-6">
+        {renderOverviewStrip()}
         {renderAutoBackupCard()}
 
         <div className="rounded-lg border border-slate-200 bg-white p-6 sm:p-8">
@@ -788,9 +973,16 @@ export function GoogleSheetsPanel({
     );
   }
 
+  const allTabsRows = metadata?.totalSheetRows ?? metadata?.sheetRowCount ?? 0;
+  const selectedTabRows = metadata?.sheetRowCount ?? 0;
+  const needsSyncButton =
+    totalRecords > 0 && (unsyncedCount > 0 || (metadata !== null && allTabsRows < totalRecords));
+  const rowsInOtherTab =
+    metadata !== null && selectedTabRows === 0 && allTabsRows > 0;
+
   return (
     <div className="space-y-6">
-      {renderAutoBackupCard()}
+      {renderOverviewStrip()}
 
       <div className="rounded-lg border border-slate-200 bg-white p-6">
         <div className="flex flex-wrap items-start justify-between gap-4 border-b border-slate-200 pb-4">
@@ -893,11 +1085,15 @@ export function GoogleSheetsPanel({
                   onChange={(e) => setSelectedTab(e.target.value)}
                   className="mt-1.5 block w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-[#1f4e79] focus:outline-2 focus:outline-[#1f4e79]/20"
                 >
-                  {metadata.tabs.map((tab) => (
-                    <option key={tab.sheetId} value={tab.title}>
-                      {tab.title}
-                    </option>
-                  ))}
+                  {metadata.tabs.map((tab) => {
+                    const count = metadata.tabDataCounts?.[tab.title];
+                    return (
+                      <option key={tab.sheetId} value={tab.title}>
+                        {tab.title}
+                        {typeof count === 'number' ? ` (${count} row${count === 1 ? '' : 's'})` : ''}
+                      </option>
+                    );
+                  })}
                 </select>
               ) : (
                 <input
@@ -951,13 +1147,23 @@ export function GoogleSheetsPanel({
         <div className="flex flex-wrap items-baseline justify-between gap-4 border-b border-slate-200 pb-4">
           <div>
             <h3 className="text-base font-bold text-slate-900">
-              {inspecting ? 'Checking spreadsheet…' : metadata?.title || 'Spreadsheet Sync'}
+              {inspecting
+                ? 'Checking spreadsheet…'
+                : `Sheet Sync Status${metadata?.title ? ` — ${metadata.title}` : ''}`}
             </h3>
             <p className="mt-1 text-xs text-slate-600 font-mono-tabular">
-              Tab: {selectedTab || '—'} · Sheet rows: {metadata?.sheetRowCount ?? '—'} · Portal
-              records: {totalRecords} · Pending sync: {unsyncedCount}
+              Selected tab: {selectedTab || '—'} ({metadata ? selectedTabRows : '—'} rows) · All
+              tabs total: {metadata ? allTabsRows : '—'} · Portal records: {totalRecords} · Pending
+              sync: {unsyncedCount}
               {sheetSettings.lastSyncedAt ? ` · Last synced: ${sheetSettings.lastSyncedAt}` : ''}
             </p>
+            {rowsInOtherTab && (
+              <p className="mt-1.5 text-xs text-amber-700">
+                Records are stored in their semester-specific worksheet tab(s) ({allTabsRows} total
+                row{allTabsRows === 1 ? '' : 's'} across the sheet). Select a tab with rows above to
+                inspect it.
+              </p>
+            )}
           </div>
         </div>
 
@@ -971,14 +1177,18 @@ export function GoogleSheetsPanel({
                 title: 'Sync Records to Google Sheet',
                 description: `Write and update ${totalRecords} portal record(s) in "${
                   metadata?.title || sheetSettings.spreadsheetId
-                }" (tab "${selectedTab}")? Existing rows matched by Date and Student ID will be updated, and new form submissions will be appended.`,
+                }" across their semester worksheet tab(s)? Existing rows matched by Date and Student ID will be updated, and new form submissions will be appended.`,
                 confirmLabel: 'Confirm Sync to Sheet',
               })
             }
             className="inline-flex items-center gap-2 rounded-md bg-[#1f4e79] px-4 py-2.5 text-xs font-semibold text-white hover:bg-[#163a5c] disabled:opacity-50 whitespace-nowrap shrink-0"
           >
             <FolderSync className="h-4 w-4" />
-            Sync Form Records to Sheet ({unsyncedCount > 0 ? `${unsyncedCount} pending` : 'Up to date'})
+            {unsyncedCount > 0
+              ? `Sync Form Records to Sheet (${unsyncedCount} pending)`
+              : needsSyncButton
+                ? `Sync Form Records to Sheet (${totalRecords} to sync)`
+                : 'Sync Form Records to Sheet (Up to date)'}
           </button>
 
           <button
@@ -1019,6 +1229,8 @@ export function GoogleSheetsPanel({
           </button>
         </div>
       </div>
+
+      {renderAutoBackupCard()}
 
       {pendingConfirm && (
         <div

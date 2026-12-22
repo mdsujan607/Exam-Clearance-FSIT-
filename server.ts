@@ -31,7 +31,7 @@ const DEFAULT_DRIVE_FOLDER_URL = `https://drive.google.com/drive/folders/${DEFAU
 const DEFAULT_WEBHOOK_URL =
   process.env.GOOGLE_SHEET_WEBHOOK_URL?.trim() ||
   'https://script.google.com/macros/s/AKfycbzByZxePYwlVMXwP28UyNw2GTxDTTDQmM8SxlFLnhvuHS1V7Bnu-HNzfQgA1ed0nvkh/exec';
-const DEFAULT_SEMESTER_NAME = process.env.SEMESTER_NAME?.trim() || 'Fall Registration';
+const DEFAULT_SEMESTER_NAME = process.env.SEMESTER_NAME?.trim() || 'Fall 2026 [Final Exam]';
 
 function cleanSemesterLabel(raw: unknown): string {
   if (typeof raw !== 'string') return '';
@@ -1472,20 +1472,72 @@ async function startServer() {
       return;
     }
 
-    const saved = await withLock(() => {
+    const savedResult = await withLock(() => {
       const store = readStore();
       const canonicalUrl = `https://docs.google.com/spreadsheets/d/${spreadsheetId}/edit`;
+      const prevSpreadsheetId = store.sheetSettings.spreadsheetId;
+      const prevSheetName = store.sheetSettings.sheetName;
+      const nextSheetName = sheetName || store.sheetSettings.sheetName || DEFAULT_SHEET_NAME;
       store.sheetSettings = {
         ...store.sheetSettings,
         backupEmail,
         spreadsheetId,
         spreadsheetUrl: canonicalUrl,
-        sheetName: sheetName || store.sheetSettings.sheetName || DEFAULT_SHEET_NAME,
+        sheetName: nextSheetName,
       };
+      if (prevSpreadsheetId !== spreadsheetId || prevSheetName !== nextSheetName) {
+        for (const r of store.records) {
+          r.sheetSynced = false;
+        }
+      }
       writeStore(store);
-      return store.sheetSettings;
+      return {
+        sheetSettings: store.sheetSettings,
+        records: [...store.records],
+        semesterName: store.sheetSettings.semesterName || DEFAULT_SEMESTER_NAME,
+      };
     });
-    res.json({ ok: true, sheetSettings: saved });
+
+    let autoSynced = false;
+    let autoSyncAppended = 0;
+    let autoSyncUpdated = 0;
+    let autoSyncError: string | undefined;
+
+    if (
+      isValidAppsScriptWebhookUrl(savedResult.sheetSettings.webhookUrl || '') &&
+      savedResult.records.length > 0
+    ) {
+      const hookRes = await syncRecordsViaWebhook(
+        savedResult.records,
+        savedResult.sheetSettings.sheetName || savedResult.semesterName || DEFAULT_SHEET_NAME,
+        { attachMissingPdfs: true },
+      );
+      if (hookRes.ok) {
+        autoSynced = true;
+        autoSyncAppended = hookRes.appended ?? 0;
+        autoSyncUpdated = hookRes.updated ?? 0;
+        const syncedAt = formatDhakaTimestamp();
+        await withLock(() => {
+          const store = readStore();
+          store.sheetSettings.lastWebhookAt = syncedAt;
+          store.sheetSettings.lastSyncedAt = syncedAt;
+          store.sheetSettings.lastWebhookError = null;
+          writeStore(store);
+        });
+      } else {
+        autoSyncError = hookRes.error || 'Auto-sync to Google Sheet failed.';
+      }
+    }
+
+    const latestSettings = readStore().sheetSettings;
+    res.json({
+      ok: true,
+      sheetSettings: latestSettings,
+      autoSynced,
+      autoSyncAppended,
+      autoSyncUpdated,
+      autoSyncError,
+    });
   });
 
   app.post('/api/admin/semester-settings', requireAdmin, async (req, res) => {
@@ -1678,6 +1730,30 @@ async function startServer() {
       res.status(502).json({ error: errMsg });
       return;
     }
+    let scriptOutdated = false;
+    try {
+      const getController = new AbortController();
+      const getTimer = setTimeout(() => getController.abort(), 8000);
+      try {
+        const getResp = await fetch(rawUrl, {
+          method: 'GET',
+          redirect: 'follow',
+          signal: getController.signal,
+        });
+        const ct = getResp.headers.get('content-type') || '';
+        if (!ct.includes('application/json')) {
+          scriptOutdated = true;
+        } else {
+          const getJson = (await getResp.json()) as { ok?: boolean };
+          if (!getJson?.ok) scriptOutdated = true;
+        }
+      } finally {
+        clearTimeout(getTimer);
+      }
+    } catch {
+      // Ignore GET probe network hiccup; POST ping already succeeded
+    }
+
     const checkedAt = formatDhakaTimestamp();
     await withLock(() => {
       const store = readStore();
@@ -1686,7 +1762,7 @@ async function startServer() {
       store.sheetSettings.lastWebhookError = null;
       writeStore(store);
     });
-    res.json({ ok: true, checkedAt });
+    res.json({ ok: true, checkedAt, scriptOutdated });
   });
 
   app.post('/api/admin/webhook/sync-all', requireAdmin, async (req, res) => {
@@ -1784,14 +1860,41 @@ async function startServer() {
       DEFAULT_SHEET_NAME;
 
     let sheetRowCount = 0;
-    if (selectedTab) {
-      const range = encodeURIComponent(`${escapeSheetTitle(selectedTab)}!A2:A`);
-      const rowsResp = await googleSheetsFetch(
+    let totalSheetRows = 0;
+    const tabDataCounts: Record<string, number> = {};
+
+    const tabsToInspect = tabs.slice(0, 25);
+    if (tabsToInspect.length > 0) {
+      const rangesQuery = tabsToInspect
+        .map((t) => `ranges=${encodeURIComponent(`${escapeSheetTitle(t.title)}!A2:A`)}`)
+        .join('&');
+      const batchResp = await googleSheetsFetch(
         googleToken,
-        `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${range}`,
+        `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values:batchGet?${rangesQuery}`,
       );
-      if (rowsResp.ok && Array.isArray(rowsResp.data.values)) {
-        sheetRowCount = rowsResp.data.values.length;
+      if (batchResp.ok && Array.isArray(batchResp.data.valueRanges)) {
+        const valueRanges = batchResp.data.valueRanges as Array<{
+          values?: unknown[][];
+        }>;
+        tabsToInspect.forEach((tab, idx) => {
+          const count = Array.isArray(valueRanges[idx]?.values)
+            ? valueRanges[idx].values.length
+            : 0;
+          tabDataCounts[tab.title] = count;
+          totalSheetRows += count;
+        });
+        sheetRowCount = tabDataCounts[selectedTab] ?? 0;
+      } else if (selectedTab) {
+        const range = encodeURIComponent(`${escapeSheetTitle(selectedTab)}!A2:A`);
+        const rowsResp = await googleSheetsFetch(
+          googleToken,
+          `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${range}`,
+        );
+        if (rowsResp.ok && Array.isArray(rowsResp.data.values)) {
+          sheetRowCount = rowsResp.data.values.length;
+          tabDataCounts[selectedTab] = sheetRowCount;
+          totalSheetRows = sheetRowCount;
+        }
       }
     }
 
@@ -1819,6 +1922,8 @@ async function startServer() {
       tabs,
       selectedTab,
       sheetRowCount,
+      totalSheetRows,
+      tabDataCounts,
     });
   });
 
@@ -2048,12 +2153,16 @@ async function startServer() {
       if (tabRecords.length === 0) continue;
 
       const rowIndexByKey = new Map<string, number>();
+      const existingPdfByKey = new Map<string, string>();
       for (let i = 1; i < existingRows.length; i++) {
         const row = existingRows[i] || [];
         const pdate = String(row[1] || '').trim();
         const studentId = String(row[2] || '').trim().toUpperCase();
         if (pdate && studentId) {
-          rowIndexByKey.set(`${pdate}|${studentId}`, i + 1);
+          const key = `${pdate}|${studentId}`;
+          rowIndexByKey.set(key, i + 1);
+          const pdfVal = String(row[14] || '').trim();
+          if (pdfVal) existingPdfByKey.set(key, pdfVal);
         }
       }
 
@@ -2064,6 +2173,10 @@ async function startServer() {
         const key = `${rec.pdate}|${rec.studentId.toUpperCase()}`;
         const existingRowNumber = rowIndexByKey.get(key);
         const rowValues = recordToSheetRow(rec);
+        const existingPdf = existingPdfByKey.get(key) || '';
+        if (!rec.applicationFileUrl && /^https:\/\/drive\.google\.com\//i.test(existingPdf)) {
+          rowValues[14] = existingPdf;
+        }
         if (existingRowNumber) {
           updates.push({
             range: `${escapeSheetTitle(tabName)}!A${existingRowNumber}:O${existingRowNumber}`,

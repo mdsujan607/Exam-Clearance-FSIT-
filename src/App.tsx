@@ -35,7 +35,7 @@ export default function App() {
     todayIso: '',
     remindEveryDays: 3,
     backupEmail: 'deanoffice-fsit@daffodilvarsity.edu.bd',
-    semesterName: 'Fall Registration',
+    semesterName: 'Fall 2026 [Final Exam]',
     semesterOptions: [...SEMESTER_PRESETS],
   });
 
@@ -59,7 +59,7 @@ export default function App() {
             todayIso: data.todayIso || '',
             remindEveryDays: Number(data.remindEveryDays) || 3,
             backupEmail: data.backupEmail || 'deanoffice-fsit@daffodilvarsity.edu.bd',
-            semesterName: data.semesterName || 'Fall Registration',
+            semesterName: data.semesterName || 'Fall 2026 [Final Exam]',
             semesterOptions:
               Array.isArray(data.semesterOptions) && data.semesterOptions.length > 0
                 ? data.semesterOptions
