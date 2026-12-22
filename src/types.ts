@@ -57,6 +57,7 @@ export interface SheetSettings {
   webhookUrl?: string;
   lastWebhookAt?: string | null;
   semesterName?: string;
+  semesterOptions?: string[];
 }
 
 export interface SheetTabInfo {
@@ -86,6 +87,7 @@ export interface AdminDashboardResponse {
   todayDisplay: string;
   remindEveryDays: number;
   semesterName: string;
+  semesterOptions: string[];
   records: PermissionRecord[];
   emails: EmailLogEntry[];
   lastAutoReminderDate: string | null;

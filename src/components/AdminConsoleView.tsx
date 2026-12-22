@@ -17,6 +17,7 @@ import {
   QrCode,
   FileText,
   Pencil,
+  Plus,
 } from 'lucide-react';
 import { GoogleSheetsPanel } from './GoogleSheetsPanel';
 import { StudentQrCodeModal } from './StudentQrCode';
@@ -39,7 +40,7 @@ interface AdminConsoleViewProps {
   onAuthenticated: (token: string) => void;
   onUnauthorized: () => void;
   onOpenStudentForm: () => void;
-  onSemesterUpdated?: (semesterName: string) => void;
+  onSemesterUpdated?: (semesterName: string, semesterOptions?: string[]) => void;
 }
 
 type FilterMode = '' | 'Pending' | 'Approved' | 'overdue';
@@ -82,7 +83,7 @@ export function AdminConsoleView({
   const [isCheckingGoogleAuth, setIsCheckingGoogleAuth] = useState(true);
   const [isSigningInGoogle, setIsSigningInGoogle] = useState(false);
   const [googleAuthNotice, setGoogleAuthNotice] = useState<string | null>(null);
-  const [semesterDraft, setSemesterDraft] = useState('Fall Registration');
+  const [semesterDraft, setSemesterDraft] = useState('');
   const [savingSemester, setSavingSemester] = useState(false);
   const [showQrModal, setShowQrModal] = useState(false);
   const [editingSemesterRecord, setEditingSemesterRecord] = useState<PermissionRecord | null>(null);
@@ -183,8 +184,7 @@ export function AdminConsoleView({
         }
         setDashboard(data);
         if (data.semesterName) {
-          setSemesterDraft(data.semesterName);
-          onSemesterUpdated?.(data.semesterName);
+          onSemesterUpdated?.(data.semesterName, data.semesterOptions);
         }
       } catch {
         setStatusMessage({ text: 'Network error loading records.', tone: 'err' });
@@ -195,13 +195,17 @@ export function AdminConsoleView({
     [token, onUnauthorized, onSemesterUpdated],
   );
 
-  async function handleSaveSemester(nextName: string) {
+  const semesterButtons = useMemo(() => {
+    const list = dashboard?.semesterOptions;
+    return Array.isArray(list) && list.length > 0 ? list : [...SEMESTER_PRESETS];
+  }, [dashboard?.semesterOptions]);
+
+  async function saveSemesterSettings(
+    payload: { semesterName?: string; semesterOptions?: string[] },
+    successText: string,
+    clearDraft = false,
+  ) {
     if (!token) return;
-    const trimmed = nextName.trim();
-    if (!trimmed) {
-      setStatusMessage({ text: 'Enter a semester name before saving.', tone: 'err' });
-      return;
-    }
     setSavingSemester(true);
     setStatusMessage(null);
     try {
@@ -211,29 +215,76 @@ export function AdminConsoleView({
           'Content-Type': 'application/json',
           Authorization: `Bearer ${token}`,
         },
-        body: JSON.stringify({ semesterName: trimmed }),
+        body: JSON.stringify(payload),
       });
       if (res.status === 401) {
         onUnauthorized();
         return;
       }
-      const data = (await res.json()) as { ok?: boolean; semesterName?: string; error?: string };
+      const data = (await res.json()) as {
+        ok?: boolean;
+        semesterName?: string;
+        semesterOptions?: string[];
+        error?: string;
+      };
       if (!res.ok || !data.ok || !data.semesterName) {
-        setStatusMessage({ text: data.error || 'Failed to update semester name.', tone: 'err' });
+        setStatusMessage({ text: data.error || 'Failed to update semester buttons.', tone: 'err' });
         return;
       }
-      setSemesterDraft(data.semesterName);
-      onSemesterUpdated?.(data.semesterName);
-      setStatusMessage({
-        text: `Active semester updated to "${data.semesterName}".`,
-        tone: 'ok',
-      });
-      await fetchRecords(query);
+      if (clearDraft) {
+        setSemesterDraft('');
+      }
+      setDashboard((prev) =>
+        prev
+          ? {
+              ...prev,
+              semesterName: data.semesterName!,
+              semesterOptions: data.semesterOptions || prev.semesterOptions,
+            }
+          : prev,
+      );
+      onSemesterUpdated?.(data.semesterName, data.semesterOptions);
+      setStatusMessage({ text: successText.replace('{name}', data.semesterName), tone: 'ok' });
     } catch {
       setStatusMessage({ text: 'Network error updating semester.', tone: 'err' });
     } finally {
       setSavingSemester(false);
     }
+  }
+
+  async function handleAddSemesterButton(rawName: string) {
+    const trimmed = rawName.trim();
+    if (!trimmed) {
+      setStatusMessage({ text: 'Enter a semester name to add.', tone: 'err' });
+      return;
+    }
+    const alreadyExists = semesterButtons.some(
+      (opt) => opt.toLowerCase() === trimmed.toLowerCase(),
+    );
+    const nextOptions = alreadyExists ? semesterButtons : [...semesterButtons, trimmed];
+    await saveSemesterSettings(
+      { semesterName: trimmed, semesterOptions: nextOptions },
+      alreadyExists
+        ? 'Active semester switched to "{name}".'
+        : 'Added "{name}" button and synced to Student Form.',
+      true,
+    );
+  }
+
+  async function handleRemoveSemesterButton(labelToRemove: string) {
+    if (semesterButtons.length <= 1) {
+      setStatusMessage({ text: 'At least one semester button is required.', tone: 'err' });
+      return;
+    }
+    const nextOptions = semesterButtons.filter((opt) => opt !== labelToRemove);
+    const currentActive = dashboard?.semesterName || semesterButtons[0];
+    const nextActive =
+      currentActive === labelToRemove ? nextOptions[0] : currentActive;
+    await saveSemesterSettings(
+      { semesterName: nextActive, semesterOptions: nextOptions },
+      `Removed "${labelToRemove}". Student Form updated.`,
+      false,
+    );
   }
 
   useEffect(() => {
@@ -762,47 +813,78 @@ export function AdminConsoleView({
           <span className="text-xs font-semibold text-slate-800 whitespace-nowrap shrink-0">
             Active Semester:
           </span>
-          {SEMESTER_PRESETS.map((preset) => (
-            <button
-              key={preset}
-              type="button"
-              disabled={savingSemester}
-              onClick={() => {
-                setSemesterDraft(preset);
-                void handleSaveSemester(preset);
-              }}
-              className={`rounded border px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
-                (dashboard?.semesterName || semesterDraft) === preset
-                  ? 'border-[#1f4e79] bg-[#1f4e79] text-white'
-                  : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
-              }`}
-            >
-              {preset}
-            </button>
-          ))}
+          {semesterButtons.map((option) => {
+            const isActive = (dashboard?.semesterName || semesterButtons[0]) === option;
+            return (
+              <div
+                key={option}
+                className={`inline-flex items-center overflow-hidden rounded border transition-colors ${
+                  isActive
+                    ? 'border-[#1f4e79] bg-[#1f4e79] text-white'
+                    : 'border-slate-300 bg-white text-slate-700'
+                }`}
+              >
+                <button
+                  type="button"
+                  disabled={savingSemester}
+                  onClick={() =>
+                    void saveSemesterSettings(
+                      { semesterName: option },
+                      'Active semester set to "{name}" on Student Form.',
+                    )
+                  }
+                  className={`px-2.5 py-1 text-xs font-medium whitespace-nowrap shrink-0 transition-colors ${
+                    isActive ? 'hover:bg-[#163a5c]' : 'hover:bg-slate-50'
+                  }`}
+                >
+                  {option}
+                </button>
+                <button
+                  type="button"
+                  disabled={savingSemester || semesterButtons.length <= 1}
+                  onClick={() => void handleRemoveSemesterButton(option)}
+                  aria-label={`Remove ${option}`}
+                  title={
+                    semesterButtons.length <= 1
+                      ? 'Keep at least one semester button'
+                      : `Remove "${option}"`
+                  }
+                  className={`border-l px-1.5 py-1 transition-colors disabled:opacity-30 ${
+                    isActive
+                      ? 'border-white/25 hover:bg-[#163a5c]'
+                      : 'border-slate-200 text-slate-400 hover:bg-red-50 hover:text-red-700'
+                  }`}
+                >
+                  <X className="h-3 w-3" />
+                </button>
+              </div>
+            );
+          })}
         </div>
 
         <form
           onSubmit={(e) => {
             e.preventDefault();
-            void handleSaveSemester(semesterDraft);
+            void handleAddSemesterButton(semesterDraft);
           }}
           className="flex items-center gap-2"
         >
           <input
             type="text"
-            aria-label="Custom semester name"
+            aria-label="New semester button name"
             value={semesterDraft}
             onChange={(e) => setSemesterDraft(e.target.value)}
-            placeholder="Custom semester name"
+            maxLength={80}
+            placeholder="Add semester name"
             className="w-48 rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900 focus:border-[#1f4e79] focus:outline-2 focus:outline-[#1f4e79]/20"
           />
           <button
             type="submit"
             disabled={savingSemester || !semesterDraft.trim()}
-            className="rounded-md bg-[#1f4e79] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#163a5c] disabled:opacity-60 whitespace-nowrap shrink-0"
+            className="inline-flex items-center gap-1 rounded-md bg-[#1f4e79] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#163a5c] disabled:opacity-60 whitespace-nowrap shrink-0"
           >
-            {savingSemester ? 'Saving…' : 'Save Semester'}
+            <Plus className="h-3.5 w-3.5" />
+            {savingSemester ? 'Saving…' : 'Add'}
           </button>
         </form>
       </div>
@@ -1574,7 +1656,7 @@ export function AdminConsoleView({
       )}
       {showQrModal && (
         <StudentQrCodeModal
-          semesterName={dashboard?.semesterName || semesterDraft}
+          semesterName={dashboard?.semesterName || semesterButtons[0]}
           onClose={() => setShowQrModal(false)}
         />
       )}
@@ -1595,7 +1677,7 @@ export function AdminConsoleView({
             </p>
 
             <div className="mt-4 flex flex-wrap gap-2">
-              {SEMESTER_PRESETS.map((preset) => (
+              {semesterButtons.map((preset) => (
                 <button
                   key={preset}
                   type="button"

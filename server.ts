@@ -6,6 +6,7 @@ import path from 'node:path';
 import { createServer as createViteServer } from 'vite';
 import {
   DEPTS,
+  SEMESTER_PRESETS,
   type AdminActionType,
   type DeptCode,
   type EmailLogEntry,
@@ -26,6 +27,31 @@ const DEFAULT_SHEET_ID = '1yXHqBalriycyyW6Ow3WSj-4pWKz0N72ZtbWX6BwWI0k';
 const DEFAULT_SHEET_NAME = 'Exam Permission';
 const DEFAULT_WEBHOOK_URL = process.env.GOOGLE_SHEET_WEBHOOK_URL?.trim() || '';
 const DEFAULT_SEMESTER_NAME = process.env.SEMESTER_NAME?.trim() || 'Fall Registration';
+
+function cleanSemesterLabel(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  return raw.replace(/[\r\n\0-\x1f\x7f]/g, '').trim();
+}
+
+function normalizeSemesterOptions(input: unknown, fallbackActive = DEFAULT_SEMESTER_NAME): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  if (Array.isArray(input)) {
+    for (const item of input) {
+      const label = cleanSemesterLabel(item);
+      if (!label || label.length > 80) continue;
+      const key = label.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push(label);
+      if (out.length >= 20) break;
+    }
+  }
+  if (out.length === 0) {
+    return fallbackActive ? [fallbackActive] : [...SEMESTER_PRESETS];
+  }
+  return out;
+}
 
 const HEADERS = [
   'Timestamp',
@@ -138,6 +164,7 @@ function defaultSheetSettings(): SheetSettings {
     webhookUrl: DEFAULT_WEBHOOK_URL,
     lastWebhookAt: null,
     semesterName: DEFAULT_SEMESTER_NAME,
+    semesterOptions: [...SEMESTER_PRESETS],
   };
 }
 
@@ -194,6 +221,9 @@ function readStore(): StoreData {
           typeof s?.semesterName === 'string' && s.semesterName.trim()
             ? s.semesterName.trim()
             : defaults.semesterName,
+        semesterOptions: Array.isArray(s?.semesterOptions) && s.semesterOptions.length > 0
+          ? normalizeSemesterOptions(s.semesterOptions, defaults.semesterName)
+          : [...SEMESTER_PRESETS],
       },
     };
   } catch {
@@ -629,13 +659,20 @@ async function startServer() {
 
   app.get('/api/meta', (_req, res) => {
     const store = readStore();
+    const activeSemester = store.sheetSettings.semesterName || DEFAULT_SEMESTER_NAME;
+    const semesterOptions = normalizeSemesterOptions(
+      store.sheetSettings.semesterOptions,
+      activeSemester,
+    );
+    res.setHeader('Cache-Control', 'no-store');
     res.json({
       todayDisplay: formatDhakaDate(),
       todayIso: formatDhakaIso(),
       depts: DEPTS,
       remindEveryDays: REMIND_EVERY_DAYS,
       backupEmail: store.sheetSettings.backupEmail,
-      semesterName: store.sheetSettings.semesterName || DEFAULT_SEMESTER_NAME,
+      semesterName: activeSemester,
+      semesterOptions,
       autoBackupActive: isValidAppsScriptWebhookUrl(store.sheetSettings.webhookUrl || ''),
     });
   });
@@ -912,15 +949,25 @@ async function startServer() {
       out.push(r);
       if (out.length >= 300) break;
     }
+    const activeSemester = store.sheetSettings.semesterName || DEFAULT_SEMESTER_NAME;
+    const semesterOptions = normalizeSemesterOptions(
+      store.sheetSettings.semesterOptions,
+      activeSemester,
+    );
     res.json({
       todayIso: formatDhakaIso(),
       todayDisplay: formatDhakaDate(),
       remindEveryDays: REMIND_EVERY_DAYS,
-      semesterName: store.sheetSettings.semesterName || DEFAULT_SEMESTER_NAME,
+      semesterName: activeSemester,
+      semesterOptions,
       records: out,
       emails: store.emails.slice(0, 100),
       lastAutoReminderDate: store.lastAutoReminderDate,
-      sheetSettings: store.sheetSettings,
+      sheetSettings: {
+        ...store.sheetSettings,
+        semesterName: activeSemester,
+        semesterOptions,
+      },
     });
   });
 
@@ -1207,21 +1254,54 @@ async function startServer() {
   });
 
   app.post('/api/admin/semester-settings', requireAdmin, async (req, res) => {
-    const raw = typeof req.body?.semesterName === 'string' ? req.body.semesterName.trim() : '';
-    if (!raw || raw.length > 80) {
-      res.status(400).json({ error: 'Enter a semester name between 1 and 80 characters.' });
+    const hasName = typeof req.body?.semesterName === 'string';
+    const hasOptions = Array.isArray(req.body?.semesterOptions);
+    const rawName = cleanSemesterLabel(req.body?.semesterName);
+
+    if (!hasName && !hasOptions) {
+      res.status(400).json({ error: 'Provide a semester name or semester buttons list.' });
       return;
     }
+    if (hasName && rawName && rawName.length > 80) {
+      res.status(400).json({ error: 'Semester name must be 80 characters or fewer.' });
+      return;
+    }
+    if (hasOptions) {
+      const cleanedList = normalizeSemesterOptions(req.body.semesterOptions, '');
+      if (req.body.semesterOptions.length === 0 || cleanedList.length === 0) {
+        res.status(400).json({ error: 'Keep at least one semester button.' });
+        return;
+      }
+      if (req.body.semesterOptions.length > 20) {
+        res.status(400).json({ error: 'Maximum of 20 semester buttons allowed.' });
+        return;
+      }
+    }
+
     const saved = await withLock(() => {
       const store = readStore();
+      const currentActive = store.sheetSettings.semesterName || DEFAULT_SEMESTER_NAME;
+      let nextOptions = hasOptions
+        ? normalizeSemesterOptions(req.body.semesterOptions, currentActive)
+        : normalizeSemesterOptions(store.sheetSettings.semesterOptions, currentActive);
+
+      let nextActive = rawName || currentActive;
+      if (rawName && !nextOptions.some((opt) => opt.toLowerCase() === rawName.toLowerCase())) {
+        nextOptions = [...nextOptions, rawName].slice(0, 20);
+      }
+      if (!nextOptions.some((opt) => opt.toLowerCase() === nextActive.toLowerCase())) {
+        nextActive = nextOptions[0] || DEFAULT_SEMESTER_NAME;
+      }
+
       store.sheetSettings = {
         ...store.sheetSettings,
-        semesterName: raw,
+        semesterName: nextActive,
+        semesterOptions: nextOptions,
       };
       writeStore(store);
-      return raw;
+      return { semesterName: nextActive, semesterOptions: nextOptions };
     });
-    res.json({ ok: true, semesterName: saved });
+    res.json({ ok: true, ...saved });
   });
 
   app.post('/api/admin/record-semester', requireAdmin, async (req, res) => {

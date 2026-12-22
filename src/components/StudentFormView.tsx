@@ -10,6 +10,7 @@ interface StudentFormViewProps {
   todayIso: string;
   backupEmail: string;
   semesterName: string;
+  semesterOptions: string[];
   onOpenAdmin: () => void;
 }
 
@@ -30,6 +31,7 @@ export function StudentFormView({
   todayIso,
   backupEmail,
   semesterName,
+  semesterOptions,
   onOpenAdmin,
 }: StudentFormViewProps) {
   const [studentId, setStudentId] = useState('');
@@ -55,13 +57,16 @@ export function StudentFormView({
     setSelectedSemester(semesterName);
   }, [semesterName]);
 
-  const semesterOptions = useMemo(() => {
-    const items: string[] = [...SEMESTER_PRESETS];
-    if (semesterName && !items.includes(semesterName)) {
-      items.unshift(semesterName);
+  const visibleSemesterButtons = useMemo(() => {
+    const base =
+      Array.isArray(semesterOptions) && semesterOptions.length > 0
+        ? semesterOptions
+        : [...SEMESTER_PRESETS];
+    if (semesterName && !base.some((opt) => opt.toLowerCase() === semesterName.toLowerCase())) {
+      return [semesterName, ...base];
     }
-    return items;
-  }, [semesterName]);
+    return base;
+  }, [semesterOptions, semesterName]);
 
   function handlePdfChange(e: ChangeEvent<HTMLInputElement>) {
     setErrorMsg('');
@@ -384,26 +389,37 @@ export function StudentFormView({
                 </div>
 
                 <div>
-                  <label
-                    htmlFor="semester-name"
+                  <span
+                    id="semester-name-label"
                     className="block text-sm font-semibold text-slate-800"
                   >
                     Semester Name <span className="text-red-700">*</span>
-                  </label>
-                  <select
-                    id="semester-name"
-                    name="semesterName"
-                    required
-                    value={selectedSemester}
-                    onChange={(e) => setSelectedSemester(e.target.value)}
-                    className="mt-1.5 block w-full rounded-md border border-slate-300 bg-white px-3 py-2.5 text-sm text-slate-900 focus:border-[#1f4e79] focus:outline-2 focus:outline-[#1f4e79]/20"
+                  </span>
+                  <div
+                    role="radiogroup"
+                    aria-labelledby="semester-name-label"
+                    className="mt-1.5 flex flex-wrap gap-2"
                   >
-                    {semesterOptions.map((opt) => (
-                      <option key={opt} value={opt}>
-                        {opt}
-                      </option>
-                    ))}
-                  </select>
+                    {visibleSemesterButtons.map((opt) => {
+                      const active = selectedSemester === opt;
+                      return (
+                        <button
+                          key={opt}
+                          type="button"
+                          role="radio"
+                          aria-checked={active}
+                          onClick={() => setSelectedSemester(opt)}
+                          className={`rounded border px-3 py-2 text-xs font-medium transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1f4e79] ${
+                            active
+                              ? 'border-[#1f4e79] bg-[#1f4e79] text-white'
+                              : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+                          }`}
+                        >
+                          {opt}
+                        </button>
+                      );
+                    })}
+                  </div>
                 </div>
 
                 <div>

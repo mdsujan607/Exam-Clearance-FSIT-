@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { StudentFormView } from './components/StudentFormView';
 import { AdminConsoleView } from './components/AdminConsoleView';
 import { AppsScriptGuideView } from './components/AppsScriptGuideView';
+import { SEMESTER_PRESETS } from './types';
 
 type ActivePage = 'student' | 'admin' | 'guide';
 
@@ -22,12 +23,14 @@ export default function App() {
     remindEveryDays: number;
     backupEmail: string;
     semesterName: string;
+    semesterOptions: string[];
   }>({
     todayDisplay: '',
     todayIso: '',
     remindEveryDays: 3,
     backupEmail: 'deanoffice-fsit@daffodilvarsity.edu.bd',
     semesterName: 'Fall Registration',
+    semesterOptions: [...SEMESTER_PRESETS],
   });
 
   useEffect(() => {
@@ -38,7 +41,7 @@ export default function App() {
 
   useEffect(() => {
     let active = true;
-    fetch('/api/meta')
+    fetch('/api/meta', { cache: 'no-store' })
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
         if (active && data) {
@@ -48,6 +51,10 @@ export default function App() {
             remindEveryDays: Number(data.remindEveryDays) || 3,
             backupEmail: data.backupEmail || 'deanoffice-fsit@daffodilvarsity.edu.bd',
             semesterName: data.semesterName || 'Fall Registration',
+            semesterOptions:
+              Array.isArray(data.semesterOptions) && data.semesterOptions.length > 0
+                ? data.semesterOptions
+                : [...SEMESTER_PRESETS],
           });
         }
       })
@@ -148,6 +155,7 @@ export default function App() {
             todayIso={meta.todayIso}
             backupEmail={meta.backupEmail}
             semesterName={meta.semesterName}
+            semesterOptions={meta.semesterOptions}
             onOpenAdmin={() => navigate('admin')}
           />
         )}
@@ -157,8 +165,14 @@ export default function App() {
             onAuthenticated={(tok) => setAdminToken(tok)}
             onUnauthorized={() => setAdminToken(null)}
             onOpenStudentForm={() => navigate('student')}
-            onSemesterUpdated={(next) =>
-              setMeta((prev) => ({ ...prev, semesterName: next }))
+            onSemesterUpdated={(nextName, nextOptions) =>
+              setMeta((prev) => ({
+                ...prev,
+                semesterName: nextName,
+                ...(Array.isArray(nextOptions) && nextOptions.length > 0
+                  ? { semesterOptions: nextOptions }
+                  : {}),
+              }))
             }
           />
         )}
