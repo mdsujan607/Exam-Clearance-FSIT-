@@ -56,6 +56,7 @@ export interface SheetSettings {
   lastSyncedAt: string | null;
   webhookUrl?: string;
   lastWebhookAt?: string | null;
+  lastWebhookError?: string | null;
   semesterName?: string;
   semesterOptions?: string[];
 }

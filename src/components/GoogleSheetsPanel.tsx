@@ -53,9 +53,10 @@ function doPost(e) {
   lock.waitLock(20000);
   try {
     var payload = JSON.parse((e && e.postData && e.postData.contents) || '{}');
-    var ss = payload.spreadsheetId
-      ? SpreadsheetApp.openById(payload.spreadsheetId)
-      : SpreadsheetApp.getActiveSpreadsheet();
+    var ss = SpreadsheetApp.getActiveSpreadsheet();
+    if (!ss && payload.spreadsheetId) {
+      ss = SpreadsheetApp.openById(payload.spreadsheetId);
+    }
     var fallbackTab = sanitizeTabName_(payload.sheetName, 'Exam Permission');
     var headers = payload.headers || [
       'Timestamp','Permission Date','Student ID','Dept.','Contact Number Student',
@@ -301,6 +302,22 @@ export function GoogleSheetsPanel({
             {sheetSettings.lastWebhookAt && (
               <p className="mt-1 text-xs text-slate-500 font-mono-tabular">
                 Last backup write: {sheetSettings.lastWebhookAt}
+              </p>
+            )}
+            {sheetSettings.lastWebhookError && (
+              <div
+                role="alert"
+                className="mt-2 flex items-start gap-2 rounded-md border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-800"
+              >
+                <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-red-700" />
+                <span>Last auto-sync error: {sheetSettings.lastWebhookError}</span>
+              </div>
+            )}
+            {active && unsyncedCount > 0 && !sheetSettings.lastWebhookError && (
+              <p className="mt-1.5 text-xs text-amber-700">
+                {unsyncedCount} record(s) not synced yet — click{' '}
+                <strong>Backup All Records</strong> below to push them into their semester sheet
+                tabs.
               </p>
             )}
           </div>

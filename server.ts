@@ -176,6 +176,7 @@ function defaultSheetSettings(): SheetSettings {
     lastSyncedAt: null,
     webhookUrl: DEFAULT_WEBHOOK_URL,
     lastWebhookAt: null,
+    lastWebhookError: null,
     semesterName: DEFAULT_SEMESTER_NAME,
     semesterOptions: [...SEMESTER_PRESETS],
   };
@@ -230,6 +231,7 @@ function readStore(): StoreData {
             ? s.webhookUrl.trim()
             : defaults.webhookUrl,
         lastWebhookAt: typeof s?.lastWebhookAt === 'string' ? s.lastWebhookAt : null,
+        lastWebhookError: typeof s?.lastWebhookError === 'string' ? s.lastWebhookError : null,
         semesterName:
           typeof s?.semesterName === 'string' && s.semesterName.trim()
             ? s.semesterName.trim()
@@ -429,7 +431,7 @@ async function callAppsScriptWebhook(
       headers: { 'Content-Type': 'text/plain;charset=utf-8' },
       body: JSON.stringify(payload),
       redirect: 'follow',
-      signal: AbortSignal.timeout(12000),
+      signal: AbortSignal.timeout(25000),
     });
     const text = await resp.text();
     if (!resp.ok) {
@@ -473,6 +475,52 @@ async function callAppsScriptWebhook(
     console.error('Apps Script webhook error:', err);
     return { ok: false, error: 'Could not reach the Google Apps Script Web App URL.' };
   }
+}
+
+async function syncRecordsViaWebhook(
+  records: PermissionRecord[],
+  fallbackTabName?: string,
+): Promise<{ ok: boolean; error?: string; appended?: number; updated?: number }> {
+  const snapshot = readStore();
+  const webhookUrl = snapshot.sheetSettings.webhookUrl || '';
+  if (!isValidAppsScriptWebhookUrl(webhookUrl)) {
+    return { ok: false, error: 'Auto-backup Web App URL is not configured.' };
+  }
+  const targetTab = sanitizeSheetTabName(
+    fallbackTabName || snapshot.sheetSettings.semesterName,
+    snapshot.sheetSettings.sheetName || DEFAULT_SHEET_NAME,
+  );
+  const hookRes = await callAppsScriptWebhook(webhookUrl, {
+    action: 'upsert',
+    spreadsheetId: snapshot.sheetSettings.spreadsheetId || DEFAULT_SHEET_ID,
+    sheetName: targetTab,
+    semesterTabMode: true,
+    headers: HEADERS,
+    records,
+  });
+  if (hookRes.ok) {
+    const syncedAt = formatDhakaTimestamp();
+    const syncedIds = new Set(records.map((r) => r.id));
+    await withLock(() => {
+      const store = readStore();
+      for (const r of store.records) {
+        if (syncedIds.has(r.id)) r.sheetSynced = true;
+      }
+      store.sheetSettings.lastWebhookAt = syncedAt;
+      store.sheetSettings.lastSyncedAt = syncedAt;
+      store.sheetSettings.lastWebhookError = null;
+      writeStore(store);
+    });
+    return hookRes;
+  }
+  const errMsg = hookRes.error || 'Auto-backup sync to Google Sheet failed.';
+  console.error('[GoogleSheet AutoBackup]', errMsg);
+  await withLock(() => {
+    const store = readStore();
+    store.sheetSettings.lastWebhookError = errMsg;
+    writeStore(store);
+  });
+  return { ok: false, error: errMsg };
 }
 
 async function googleSheetsFetch(
@@ -821,26 +869,8 @@ async function startServer() {
 
       let backedUpToSheet = false;
       if (isValidAppsScriptWebhookUrl(result.webhookUrl)) {
-        const hookRes = await callAppsScriptWebhook(result.webhookUrl, {
-          action: 'upsert',
-          spreadsheetId: result.spreadsheetId,
-          sheetName: result.sheetName,
-          semesterTabMode: true,
-          headers: HEADERS,
-          records: [result.record],
-        });
-        if (hookRes.ok) {
-          backedUpToSheet = true;
-          const syncedAt = formatDhakaTimestamp();
-          await withLock(() => {
-            const store = readStore();
-            const found = store.records.find((r) => r.id === result.record.id);
-            if (found) found.sheetSynced = true;
-            store.sheetSettings.lastWebhookAt = syncedAt;
-            store.sheetSettings.lastSyncedAt = syncedAt;
-            writeStore(store);
-          });
-        }
+        const hookRes = await syncRecordsViaWebhook([result.record], result.sheetName);
+        backedUpToSheet = hookRes.ok;
       }
 
       res.status(201).json({
@@ -1074,31 +1104,9 @@ async function startServer() {
 
       const snapshotAfter = readStore();
       if (isValidAppsScriptWebhookUrl(snapshotAfter.sheetSettings.webhookUrl || '')) {
-        const hookRes = await callAppsScriptWebhook(
-          snapshotAfter.sheetSettings.webhookUrl || '',
-          {
-            action: 'upsert',
-            spreadsheetId: snapshotAfter.sheetSettings.spreadsheetId,
-            sheetName: sanitizeSheetTabName(
-              updated.semesterName,
-              snapshotAfter.sheetSettings.sheetName || DEFAULT_SHEET_NAME,
-            ),
-            semesterTabMode: true,
-            headers: HEADERS,
-            records: [updated],
-          },
-        );
+        const hookRes = await syncRecordsViaWebhook([updated], updated.semesterName);
         if (hookRes.ok) {
-          const syncedAt = formatDhakaTimestamp();
           updated.sheetSynced = true;
-          await withLock(() => {
-            const store = readStore();
-            const found = store.records.find((r) => r.id === updated.id);
-            if (found) found.sheetSynced = true;
-            store.sheetSettings.lastWebhookAt = syncedAt;
-            store.sheetSettings.lastSyncedAt = syncedAt;
-            writeStore(store);
-          });
         }
       }
 
@@ -1228,25 +1236,7 @@ async function startServer() {
       });
 
     if (isValidAppsScriptWebhookUrl(webhookUrl)) {
-      const hookRes = await callAppsScriptWebhook(webhookUrl, {
-        action: 'upsert',
-        spreadsheetId,
-        sheetName: sanitizeSheetTabName(updatedRecord.semesterName, sheetName),
-        semesterTabMode: true,
-        headers: HEADERS,
-        records: [updatedRecord],
-      });
-      if (hookRes.ok) {
-        const syncedAt = formatDhakaTimestamp();
-        await withLock(() => {
-          const store = readStore();
-          const found = store.records.find((r) => r.id === updatedRecord.id);
-          if (found) found.sheetSynced = true;
-          store.sheetSettings.lastWebhookAt = syncedAt;
-          store.sheetSettings.lastSyncedAt = syncedAt;
-          writeStore(store);
-        });
-      }
+      await syncRecordsViaWebhook([updatedRecord], updatedRecord.semesterName || sheetName);
     }
 
     res.json({ ok: true, deliveryStatus, googleAuthExpired, gmailError, entry: logged });
@@ -1385,28 +1375,9 @@ async function startServer() {
       });
       const snapshot = readStore();
       if (isValidAppsScriptWebhookUrl(snapshot.sheetSettings.webhookUrl || '')) {
-        const hookRes = await callAppsScriptWebhook(snapshot.sheetSettings.webhookUrl || '', {
-          action: 'upsert',
-          spreadsheetId: snapshot.sheetSettings.spreadsheetId,
-          sheetName: sanitizeSheetTabName(
-            updated.semesterName,
-            snapshot.sheetSettings.sheetName || DEFAULT_SHEET_NAME,
-          ),
-          semesterTabMode: true,
-          headers: HEADERS,
-          records: [updated],
-        });
+        const hookRes = await syncRecordsViaWebhook([updated], updated.semesterName);
         if (hookRes.ok) {
-          const syncedAt = formatDhakaTimestamp();
           updated.sheetSynced = true;
-          await withLock(() => {
-            const store = readStore();
-            const found = store.records.find((r) => r.id === updated.id);
-            if (found) found.sheetSynced = true;
-            store.sheetSettings.lastWebhookAt = syncedAt;
-            store.sheetSettings.lastSyncedAt = syncedAt;
-            writeStore(store);
-          });
         }
       }
       res.json({ ok: true, record: updated });
@@ -1452,6 +1423,7 @@ async function startServer() {
       store.sheetSettings = {
         ...store.sheetSettings,
         webhookUrl: rawUrl,
+        lastWebhookError: null,
       };
       writeStore(store);
       return store.sheetSettings;
@@ -1479,7 +1451,13 @@ async function startServer() {
       headers: HEADERS,
     });
     if (!hookRes.ok) {
-      res.status(502).json({ error: hookRes.error || 'Webhook test failed.' });
+      const errMsg = hookRes.error || 'Webhook test failed.';
+      await withLock(() => {
+        const store = readStore();
+        store.sheetSettings.lastWebhookError = errMsg;
+        writeStore(store);
+      });
+      res.status(502).json({ error: errMsg });
       return;
     }
     const checkedAt = formatDhakaTimestamp();
@@ -1487,6 +1465,7 @@ async function startServer() {
       const store = readStore();
       store.sheetSettings.webhookUrl = rawUrl;
       store.sheetSettings.lastWebhookAt = checkedAt;
+      store.sheetSettings.lastWebhookError = null;
       writeStore(store);
     });
     res.json({ ok: true, checkedAt });
@@ -1516,7 +1495,13 @@ async function startServer() {
       records: snapshot.records,
     });
     if (!hookRes.ok) {
-      res.status(502).json({ error: hookRes.error || 'Backup sync failed.' });
+      const errMsg = hookRes.error || 'Backup sync failed.';
+      await withLock(() => {
+        const store = readStore();
+        store.sheetSettings.lastWebhookError = errMsg;
+        writeStore(store);
+      });
+      res.status(502).json({ error: errMsg });
       return;
     }
     const syncedAt = formatDhakaTimestamp();
@@ -1525,6 +1510,7 @@ async function startServer() {
       store.sheetSettings.webhookUrl = rawUrl;
       store.sheetSettings.lastWebhookAt = syncedAt;
       store.sheetSettings.lastSyncedAt = syncedAt;
+      store.sheetSettings.lastWebhookError = null;
       for (const r of store.records) r.sheetSynced = true;
       writeStore(store);
     });
