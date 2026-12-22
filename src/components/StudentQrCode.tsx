@@ -153,7 +153,8 @@ async function downloadPosterPng(
 }
 
 export function StudentQrCodeCard({ semesterName }: StudentQrCodeCardProps) {
-  const formUrl = typeof window !== 'undefined' ? `${window.location.origin}/` : '';
+  const formUrl =
+    typeof window !== 'undefined' ? `${window.location.origin}/?view=student` : '';
   const { dataUrl, error } = useStudentFormQr(formUrl);
   const [copied, setCopied] = useState(false);
 
@@ -223,7 +224,8 @@ interface StudentQrCodeModalProps {
 }
 
 export function StudentQrCodeModal({ semesterName, onClose }: StudentQrCodeModalProps) {
-  const formUrl = typeof window !== 'undefined' ? `${window.location.origin}/` : '';
+  const formUrl =
+    typeof window !== 'undefined' ? `${window.location.origin}/?view=student` : '';
   const { dataUrl, error } = useStudentFormQr(formUrl);
   const [copied, setCopied] = useState(false);
 

@@ -80,7 +80,6 @@ export interface AdminAuthStatus {
   usingEnvPin: boolean;
   locked: boolean;
   retryAfterSeconds: number;
-  adminEmail?: string;
 }
 
 export interface AdminDashboardResponse {

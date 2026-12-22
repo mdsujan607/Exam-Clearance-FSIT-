@@ -42,26 +42,9 @@ export function initGoogleAuth(
   });
 }
 
-function mapGoogleSignInError(err: unknown): Error {
-  const code = (err as { code?: string } | null)?.code;
-  if (code === 'auth/unauthorized-domain') {
-    const host = typeof window !== 'undefined' ? window.location.hostname : 'this domain';
-    return new Error(
-      `Domain "${host}" is not authorized yet. Add "${host}" in Firebase Console (${firebaseConfig.projectId}) → Authentication → Settings → Authorized domains, then retry.`,
-    );
-  }
-  if (code === 'auth/popup-closed-by-user') {
-    return new Error(
-      'Google Sign-In popup was closed before completing. If you saw "Access blocked: Error 403: access_denied", add deanoffice-fsit@daffodilvarsity.edu.bd as a Test User in Google Cloud Console.',
-    );
-  }
-  return err instanceof Error ? err : new Error('Google Sign-In failed. Please try again.');
-}
-
 export async function signInWithGoogleSheets(): Promise<{
   user: User;
   accessToken: string;
-  idToken: string;
 }> {
   isSigningIn = true;
   try {
@@ -70,30 +53,22 @@ export async function signInWithGoogleSheets(): Promise<{
     if (!credential?.accessToken) {
       throw new Error('Google Sheets access permission was not granted.');
     }
-    const idToken = await result.user.getIdToken(true);
     cachedAccessToken = credential.accessToken;
-    return { user: result.user, accessToken: cachedAccessToken, idToken };
+    return { user: result.user, accessToken: cachedAccessToken };
   } catch (err) {
-    throw mapGoogleSignInError(err);
-  } finally {
-    isSigningIn = false;
-  }
-}
-
-export async function signInAdminWithGoogle(): Promise<{
-  user: User;
-  accessToken: string | null;
-  idToken: string;
-}> {
-  isSigningIn = true;
-  try {
-    const result = await signInWithPopup(auth, provider);
-    const credential = GoogleAuthProvider.credentialFromResult(result);
-    const idToken = await result.user.getIdToken(true);
-    cachedAccessToken = credential?.accessToken ?? null;
-    return { user: result.user, accessToken: cachedAccessToken, idToken };
-  } catch (err) {
-    throw mapGoogleSignInError(err);
+    const code = (err as { code?: string } | null)?.code;
+    if (code === 'auth/unauthorized-domain') {
+      const host = typeof window !== 'undefined' ? window.location.hostname : 'this domain';
+      throw new Error(
+        `Domain "${host}" is not authorized yet. Add "${host}" in Firebase Console (${firebaseConfig.projectId}) → Authentication → Settings → Authorized domains, then retry.`,
+      );
+    }
+    if (code === 'auth/popup-closed-by-user') {
+      throw new Error(
+        'Google Sign-In popup was closed before completing. If you saw "Access blocked: Error 403: access_denied", add deanoffice-fsit@daffodilvarsity.edu.bd as a Test User in Google Cloud Console, or use the Automatic Student Form Backup Webhook below.',
+      );
+    }
+    throw err;
   } finally {
     isSigningIn = false;
   }

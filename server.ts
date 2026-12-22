@@ -23,28 +23,10 @@ const TOKEN_TTL_MS = 8 * 60 * 60 * 1000;
 
 const DEFAULT_BACKUP_EMAIL =
   process.env.ADMIN_EMAIL?.trim() || 'deanoffice-fsit@daffodilvarsity.edu.bd';
-const ADMIN_GOOGLE_EMAIL = DEFAULT_BACKUP_EMAIL.toLowerCase();
 const DEFAULT_SHEET_ID = '1yXHqBalriycyyW6Ow3WSj-4pWKz0N72ZtbWX6BwWI0k';
 const DEFAULT_SHEET_NAME = 'Exam Permission';
 const DEFAULT_WEBHOOK_URL = process.env.GOOGLE_SHEET_WEBHOOK_URL?.trim() || '';
 const DEFAULT_SEMESTER_NAME = process.env.SEMESTER_NAME?.trim() || 'Fall Registration';
-
-function getFirebaseApiKey(): string {
-  const fromEnv = process.env.FIREBASE_API_KEY?.trim();
-  if (fromEnv) return fromEnv;
-  try {
-    const cfgPath = path.resolve(process.cwd(), 'firebase-applet-config.json');
-    if (fs.existsSync(cfgPath)) {
-      const parsed = JSON.parse(fs.readFileSync(cfgPath, 'utf8')) as { apiKey?: unknown };
-      if (typeof parsed.apiKey === 'string' && parsed.apiKey.trim()) {
-        return parsed.apiKey.trim();
-      }
-    }
-  } catch {
-    // ignore read error
-  }
-  return '';
-}
 
 function cleanSemesterLabel(raw: unknown): string {
   if (typeof raw !== 'string') return '';
@@ -879,89 +861,7 @@ async function startServer() {
       usingEnvPin: Boolean(envPin),
       locked: lock.locked,
       retryAfterSeconds: lock.retryAfterSeconds,
-      adminEmail: ADMIN_GOOGLE_EMAIL,
     });
-  });
-
-  app.post('/api/admin/google-login', async (req, res) => {
-    const idToken = typeof req.body?.idToken === 'string' ? req.body.idToken.trim() : '';
-    if (idToken.length < 20 || idToken.length > 8192) {
-      res.status(400).json({ error: 'Missing or invalid Google verification token.' });
-      return;
-    }
-
-    const firebaseApiKey = getFirebaseApiKey();
-    if (!firebaseApiKey) {
-      res.status(503).json({
-        error: 'Google verification is not configured on the server.',
-      });
-      return;
-    }
-
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 10_000);
-    try {
-      const lookupRes = await fetch(
-        `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(firebaseApiKey)}`,
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ idToken }),
-          signal: controller.signal,
-        },
-      );
-
-      if (!lookupRes.ok) {
-        res.status(401).json({
-          error: 'Google verification failed or expired. Please sign in again.',
-        });
-        return;
-      }
-
-      const data = (await lookupRes.json()) as {
-        users?: Array<{
-          email?: string;
-          emailVerified?: boolean;
-          providerUserInfo?: Array<{ providerId?: string }>;
-        }>;
-      };
-      const user = data.users?.[0];
-      if (!user) {
-        res.status(401).json({
-          error: 'Unable to verify Google account. Please sign in again.',
-        });
-        return;
-      }
-
-      const isGoogleProvider =
-        Array.isArray(user.providerUserInfo) &&
-        user.providerUserInfo.some((p) => p?.providerId === 'google.com');
-      const email = String(user.email || '').trim().toLowerCase();
-
-      if (!isGoogleProvider || !user.emailVerified) {
-        res.status(403).json({
-          error: 'Please sign in with a verified Google account.',
-        });
-        return;
-      }
-
-      if (email !== ADMIN_GOOGLE_EMAIL) {
-        res.status(403).json({
-          error: `Access denied. Only ${ADMIN_GOOGLE_EMAIL} is authorized to log in as Admin.`,
-        });
-        return;
-      }
-
-      pinFailCount = 0;
-      pinLockedUntil = 0;
-      res.json({ ...signToken(), email });
-    } catch {
-      res.status(502).json({
-        error: 'Unable to reach Google verification service. Please try again.',
-      });
-    } finally {
-      clearTimeout(timer);
-    }
   });
 
   app.post('/api/admin/setup-pin', async (req, res) => {
