@@ -1,5 +1,5 @@
 import { useRef, useState, type ChangeEvent, type FormEvent } from 'react';
-import { CheckCircle2, AlertCircle, ArrowRight, FileUp, FileText, X } from 'lucide-react';
+import { CheckCircle2, AlertCircle, FileUp, FileText, X } from 'lucide-react';
 import { DEPTS, type DeptCode } from '../types';
 import { StudentQrCodeCard } from './StudentQrCode';
 
@@ -10,7 +10,6 @@ interface StudentFormViewProps {
   todayIso: string;
   backupEmail: string;
   semesterName: string;
-  onOpenAdmin: () => void;
 }
 
 interface SubmittedReceipt {
@@ -30,7 +29,6 @@ export function StudentFormView({
   todayIso,
   backupEmail,
   semesterName,
-  onOpenAdmin,
 }: StudentFormViewProps) {
   const [studentId, setStudentId] = useState('');
   const [email, setEmail] = useState('');
@@ -314,14 +312,6 @@ export function StudentFormView({
                     className="rounded-md bg-[#1f4e79] px-4 py-2.5 text-sm font-medium text-white transition-colors hover:bg-[#163a5c] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1f4e79] whitespace-nowrap shrink-0"
                   >
                     Submit another response
-                  </button>
-                  <button
-                    type="button"
-                    onClick={onOpenAdmin}
-                    className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-4 py-2.5 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1f4e79] whitespace-nowrap shrink-0"
-                  >
-                    Review in Admin Console
-                    <ArrowRight className="h-4 w-4" />
                   </button>
                 </div>
               </div>

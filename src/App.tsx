@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { StudentFormView } from './components/StudentFormView';
 import { AdminConsoleView } from './components/AdminConsoleView';
 import { AppsScriptGuideView } from './components/AppsScriptGuideView';
+import { signOutGoogleSheets } from './lib/googleWorkspace';
 import { SEMESTER_PRESETS } from './types';
 
 type ActivePage = 'student' | 'admin' | 'guide';
@@ -75,76 +76,87 @@ export default function App() {
     window.history.pushState({}, '', `${url.pathname}${url.search}`);
   }
 
+  const isStudentOnly = page === 'student';
+
   return (
     <div className="min-h-screen flex flex-col bg-[#f4f6f9] text-slate-900">
       <header className="border-b border-slate-200 bg-white">
         <div className="mx-auto flex max-w-[1400px] items-center justify-between gap-8 px-4 py-3.5 sm:px-6 lg:px-8">
-          <a
-            href="/"
-            onClick={(e) => {
-              e.preventDefault();
-              navigate('student');
-            }}
-            className="text-lg font-bold tracking-tight text-[#1f4e79] whitespace-nowrap shrink-0"
-          >
-            FSIT Exam Office
-          </a>
+          {isStudentOnly ? (
+            <span className="text-lg font-bold tracking-tight text-[#1f4e79] whitespace-nowrap shrink-0">
+              FSIT Exam Office
+            </span>
+          ) : (
+            <a
+              href="/"
+              onClick={(e) => {
+                e.preventDefault();
+                navigate('student');
+              }}
+              className="text-lg font-bold tracking-tight text-[#1f4e79] whitespace-nowrap shrink-0"
+            >
+              FSIT Exam Office
+            </a>
+          )}
 
-          <nav
-            aria-label="Primary"
-            className="flex items-center gap-6 text-sm font-medium text-slate-600"
-          >
-            <button
-              type="button"
-              onClick={() => navigate('student')}
-              className={`cursor-pointer transition-colors hover:text-slate-900 hover:underline underline-offset-4 whitespace-nowrap shrink-0 ${
-                page === 'student' ? 'text-slate-900 underline' : ''
-              }`}
-            >
-              Student Form
-            </button>
-            <button
-              type="button"
-              onClick={() => navigate('admin')}
-              className={`cursor-pointer transition-colors hover:text-slate-900 hover:underline underline-offset-4 whitespace-nowrap shrink-0 ${
-                page === 'admin' ? 'text-slate-900 underline' : ''
-              }`}
-            >
-              Admin Console
-            </button>
-            <button
-              type="button"
-              onClick={() => navigate('guide')}
-              className={`hidden sm:inline-block cursor-pointer transition-colors hover:text-slate-900 hover:underline underline-offset-4 whitespace-nowrap shrink-0 ${
-                page === 'guide' ? 'text-slate-900 underline' : ''
-              }`}
-            >
-              Setup Guide
-            </button>
-          </nav>
+          {!isStudentOnly && (
+            <>
+              <nav
+                aria-label="Primary"
+                className="flex items-center gap-6 text-sm font-medium text-slate-600"
+              >
+                <button
+                  type="button"
+                  onClick={() => navigate('student')}
+                  className="cursor-pointer transition-colors hover:text-slate-900 hover:underline underline-offset-4 whitespace-nowrap shrink-0"
+                >
+                  Student Form
+                </button>
+                <button
+                  type="button"
+                  onClick={() => navigate('admin')}
+                  className={`cursor-pointer transition-colors hover:text-slate-900 hover:underline underline-offset-4 whitespace-nowrap shrink-0 ${
+                    page === 'admin' ? 'text-slate-900 underline' : ''
+                  }`}
+                >
+                  Admin Console
+                </button>
+                <button
+                  type="button"
+                  onClick={() => navigate('guide')}
+                  className={`hidden sm:inline-block cursor-pointer transition-colors hover:text-slate-900 hover:underline underline-offset-4 whitespace-nowrap shrink-0 ${
+                    page === 'guide' ? 'text-slate-900 underline' : ''
+                  }`}
+                >
+                  Setup Guide
+                </button>
+              </nav>
 
-          <div className="shrink-0">
-            {adminToken ? (
-              <button
-                type="button"
-                onClick={() => {
-                  setAdminToken(null);
-                  if (page === 'admin') navigate('admin');
-                }}
-                className="rounded-md border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-50 whitespace-nowrap shrink-0"
-              >
-                Sign Out
-              </button>
-            ) : (
-              <button
-                type="button"
-                onClick={() => navigate('admin')}
-                className="rounded-md bg-[#1f4e79] px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-[#163a5c] whitespace-nowrap shrink-0"
-              >
-                Admin Login
-              </button>
-            )}
-          </div>
+              <div className="shrink-0">
+                {adminToken ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAdminToken(null);
+                      void signOutGoogleSheets().catch(() => undefined);
+                      if (page === 'admin') navigate('admin');
+                    }}
+                    className="rounded-md border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-50 whitespace-nowrap shrink-0"
+                  >
+                    Sign Out
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => navigate('admin')}
+                    className="rounded-md bg-[#1f4e79] px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-[#163a5c] whitespace-nowrap shrink-0"
+                  >
+                    Admin Login
+                  </button>
+                )}
+              </div>
+            </>
+          )}
         </div>
       </header>
 
@@ -155,7 +167,6 @@ export default function App() {
             todayIso={meta.todayIso}
             backupEmail={meta.backupEmail}
             semesterName={meta.semesterName}
-            onOpenAdmin={() => navigate('admin')}
           />
         )}
         {page === 'admin' && (
@@ -187,7 +198,8 @@ export default function App() {
         <div className="mx-auto flex max-w-[1400px] flex-wrap items-center justify-between gap-2 px-4 text-xs text-slate-500 sm:px-6 lg:px-8">
           <span>@office the Dean, FSIT, DIU.</span>
           <span>
-            System Admin &amp; Backup: {meta.backupEmail} · Timezone: Asia/Dhaka
+            {isStudentOnly ? 'Office Support' : 'System Admin & Backup'}: {meta.backupEmail} ·
+            Timezone: Asia/Dhaka
           </span>
         </div>
       </footer>

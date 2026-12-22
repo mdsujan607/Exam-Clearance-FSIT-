@@ -24,6 +24,7 @@ import { StudentQrCodeModal } from './StudentQrCode';
 import {
   clearCachedGoogleToken,
   initGoogleAuth,
+  signInAdminWithGoogle,
   signInWithGoogleSheets,
   signOutGoogleSheets,
 } from '../lib/googleWorkspace';
@@ -58,6 +59,7 @@ export function AdminConsoleView({
   const [confirmPinInput, setConfirmPinInput] = useState('');
   const [authError, setAuthError] = useState('');
   const [authLoading, setAuthLoading] = useState(false);
+  const [showPinFallback, setShowPinFallback] = useState(false);
 
   const [subTab, setSubTab] = useState<AdminSubTab>('records');
   const [query, setQuery] = useState('');
@@ -129,6 +131,43 @@ export function AdminConsoleView({
       setIsSigningInGoogle(false);
     }
   }, []);
+
+  const handleAdminGoogleLogin = useCallback(async () => {
+    setAuthError('');
+    setIsSigningInGoogle(true);
+    try {
+      const { user, accessToken, idToken } = await signInAdminWithGoogle();
+      const res = await fetch('/api/admin/google-login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ idToken }),
+      });
+      const data = (await res.json()) as { token?: string; email?: string; error?: string };
+      if (!res.ok || !data.token) {
+        await signOutGoogleSheets().catch(() => undefined);
+        setGoogleUser(null);
+        setGoogleToken(null);
+        setAuthError(
+          data.error ||
+            'Access denied. Only deanoffice-fsit@daffodilvarsity.edu.bd is authorized to log in as Admin.',
+        );
+        return;
+      }
+      setGoogleUser(user);
+      setGoogleToken(accessToken);
+      setPinInput('');
+      setConfirmPinInput('');
+      onAuthenticated(data.token);
+    } catch (err) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : 'Google sign-in was cancelled or blocked by popup settings.';
+      setAuthError(msg);
+    } finally {
+      setIsSigningInGoogle(false);
+    }
+  }, [onAuthenticated]);
 
   const handleGoogleSignOut = useCallback(async () => {
     await signOutGoogleSheets();
@@ -624,115 +663,178 @@ export function AdminConsoleView({
   if (!token) {
     const needsSetup = authStatus && !authStatus.pinConfigured;
     const isLocked = Boolean(authStatus?.locked);
+    const allowedAdminEmail =
+      authStatus?.adminEmail || 'deanoffice-fsit@daffodilvarsity.edu.bd';
 
     return (
       <div className="mx-auto max-w-md px-4 py-14 sm:px-6">
         <div className="rounded-lg border border-slate-200 border-t-4 border-t-[#1f4e79] bg-white p-6 sm:p-8">
           <div className="flex items-center gap-2.5 text-[#1f4e79]">
             <Lock className="h-5 w-5 shrink-0" />
-            <h1 className="text-xl font-bold text-slate-900">
-              {needsSetup ? 'Set Admin PIN' : 'Admin Login'}
-            </h1>
+            <h1 className="text-xl font-bold text-slate-900">Admin Login</h1>
           </div>
           <p className="mt-2 text-sm leading-relaxed text-slate-600">
-            {needsSetup
-              ? 'No Admin PIN is configured yet. Create a PIN (minimum 4 characters) to protect the FSIT Admin Console.'
-              : 'Enter the FSIT Admin PIN to review submissions, approve permissions, and manage reminders. Locks for 10 minutes after 5 wrong attempts.'}
+            Verify with Google using the authorized FSIT admin account:{' '}
+            <span className="font-semibold text-slate-900">{allowedAdminEmail}</span>
           </p>
 
-          {needsSetup ? (
-            <form onSubmit={handleSetupPin} className="mt-6 space-y-4">
-              <div>
-                <label htmlFor="setup-pin" className="block text-sm font-semibold text-slate-800">
-                  Choose Admin PIN
-                </label>
-                <input
-                  id="setup-pin"
-                  type="password"
-                  value={pinInput}
-                  onChange={(e) => setPinInput(e.target.value)}
-                  placeholder="Enter new PIN"
-                  autoFocus
-                  className="mt-1.5 block w-full rounded-md border border-slate-300 px-3 py-2.5 text-sm text-slate-900 focus:border-[#1f4e79] focus:outline-2 focus:outline-[#1f4e79]/20"
-                />
-              </div>
-              <div>
-                <label
-                  htmlFor="confirm-pin"
-                  className="block text-sm font-semibold text-slate-800"
-                >
-                  Confirm Admin PIN
-                </label>
-                <input
-                  id="confirm-pin"
-                  type="password"
-                  value={confirmPinInput}
-                  onChange={(e) => setConfirmPinInput(e.target.value)}
-                  placeholder="Re-enter PIN"
-                  className="mt-1.5 block w-full rounded-md border border-slate-300 px-3 py-2.5 text-sm text-slate-900 focus:border-[#1f4e79] focus:outline-2 focus:outline-[#1f4e79]/20"
-                />
-              </div>
-
-              {authError && (
-                <div
-                  role="alert"
-                  className="flex items-start gap-2 rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-800"
-                >
-                  <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-red-700" />
-                  <span>{authError}</span>
-                </div>
-              )}
-
-              <button
-                type="submit"
-                disabled={authLoading}
-                className="w-full rounded-md bg-[#1f4e79] px-4 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-[#163a5c] disabled:opacity-60"
+          <div className="mt-6 space-y-4">
+            <button
+              type="button"
+              onClick={() => void handleAdminGoogleLogin()}
+              disabled={isSigningInGoogle || authLoading}
+              className="flex w-full items-center justify-center gap-2.5 rounded-md bg-[#1f4e79] px-4 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-[#163a5c] disabled:cursor-not-allowed disabled:opacity-60"
+            >
+              <svg
+                aria-hidden="true"
+                viewBox="0 0 24 24"
+                className="h-4 w-4 shrink-0 rounded-full bg-white p-0.5"
               >
-                {authLoading ? 'Saving PIN…' : 'Save PIN & Open Console'}
-              </button>
-            </form>
-          ) : (
-            <form onSubmit={handleLogin} className="mt-6 space-y-4">
-              <div>
-                <label htmlFor="admin-pin" className="block text-sm font-semibold text-slate-800">
-                  Admin PIN
-                </label>
-                <input
-                  id="admin-pin"
-                  type="password"
-                  value={pinInput}
-                  onChange={(e) => setPinInput(e.target.value)}
-                  placeholder="Enter Admin PIN"
-                  disabled={isLocked}
-                  autoFocus
-                  className="mt-1.5 block w-full rounded-md border border-slate-300 px-3 py-2.5 text-sm text-slate-900 focus:border-[#1f4e79] focus:outline-2 focus:outline-[#1f4e79]/20 disabled:bg-slate-100"
+                <path
+                  fill="#4285F4"
+                  d="M23.52 12.27c0-.85-.08-1.68-.22-2.48H12v4.69h6.46a5.52 5.52 0 0 1-2.4 3.62v3h3.88c2.27-2.09 3.58-5.17 3.58-8.83z"
                 />
-              </div>
+                <path
+                  fill="#34A853"
+                  d="M12 24c3.24 0 5.95-1.07 7.94-2.9l-3.88-3c-1.07.72-2.45 1.15-4.06 1.15-3.12 0-5.77-2.11-6.72-4.95H1.27v3.1A12 12 0 0 0 12 24z"
+                />
+                <path
+                  fill="#FBBC05"
+                  d="M5.28 14.3a7.2 7.2 0 0 1 0-4.6V6.6H1.27a12 12 0 0 0 0 10.8l4.01-3.1z"
+                />
+                <path
+                  fill="#EA4335"
+                  d="M12 4.75c1.76 0 3.34.61 4.59 1.8l3.44-3.44C17.95 1.19 15.24 0 12 0A12 12 0 0 0 1.27 6.6l4.01 3.1C6.23 6.86 8.88 4.75 12 4.75z"
+                />
+              </svg>
+              <span>
+                {isSigningInGoogle ? 'Verifying with Google…' : 'Sign in with Google'}
+              </span>
+            </button>
 
-              {(authError || isLocked) && (
-                <div
-                  role="alert"
-                  className="flex items-start gap-2 rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-800"
-                >
-                  <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-red-700" />
-                  <span>
-                    {authError ||
-                      `Too many wrong attempts. Try again in ${Math.ceil(
-                        (authStatus?.retryAfterSeconds || 600) / 60,
-                      )} minute(s).`}
-                  </span>
-                </div>
-              )}
-
-              <button
-                type="submit"
-                disabled={authLoading || isLocked}
-                className="w-full rounded-md bg-[#1f4e79] px-4 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-[#163a5c] disabled:opacity-60"
+            {authError && !showPinFallback && (
+              <div
+                role="alert"
+                className="flex items-start gap-2 rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-800"
               >
-                {authLoading ? 'Verifying…' : 'Login'}
-              </button>
-            </form>
-          )}
+                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-red-700" />
+                <span>{authError}</span>
+              </div>
+            )}
+
+            <div className="relative pt-2">
+              <div className="absolute inset-x-0 top-1/2 border-t border-slate-200" />
+              <div className="relative flex justify-center">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAuthError('');
+                    setShowPinFallback((prev) => !prev);
+                  }}
+                  className="bg-white px-3 text-xs font-medium text-slate-500 transition-colors hover:text-[#1f4e79]"
+                >
+                  {showPinFallback
+                    ? 'Hide Admin PIN login'
+                    : needsSetup
+                      ? 'Or configure backup Admin PIN'
+                      : 'Or sign in with Admin PIN'}
+                </button>
+              </div>
+            </div>
+          </div>
+
+          {showPinFallback &&
+            (needsSetup ? (
+              <form onSubmit={handleSetupPin} className="mt-4 space-y-4">
+                <div>
+                  <label htmlFor="setup-pin" className="block text-sm font-semibold text-slate-800">
+                    Choose Admin PIN
+                  </label>
+                  <input
+                    id="setup-pin"
+                    type="password"
+                    value={pinInput}
+                    onChange={(e) => setPinInput(e.target.value)}
+                    placeholder="Enter new PIN (min 4 chars)"
+                    className="mt-1.5 block w-full rounded-md border border-slate-300 px-3 py-2.5 text-sm text-slate-900 focus:border-[#1f4e79] focus:outline-2 focus:outline-[#1f4e79]/20"
+                  />
+                </div>
+                <div>
+                  <label
+                    htmlFor="confirm-pin"
+                    className="block text-sm font-semibold text-slate-800"
+                  >
+                    Confirm Admin PIN
+                  </label>
+                  <input
+                    id="confirm-pin"
+                    type="password"
+                    value={confirmPinInput}
+                    onChange={(e) => setConfirmPinInput(e.target.value)}
+                    placeholder="Re-enter PIN"
+                    className="mt-1.5 block w-full rounded-md border border-slate-300 px-3 py-2.5 text-sm text-slate-900 focus:border-[#1f4e79] focus:outline-2 focus:outline-[#1f4e79]/20"
+                  />
+                </div>
+
+                {authError && (
+                  <div
+                    role="alert"
+                    className="flex items-start gap-2 rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-800"
+                  >
+                    <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-red-700" />
+                    <span>{authError}</span>
+                  </div>
+                )}
+
+                <button
+                  type="submit"
+                  disabled={authLoading}
+                  className="w-full rounded-md border border-[#1f4e79] bg-white px-4 py-2.5 text-sm font-semibold text-[#1f4e79] transition-colors hover:bg-slate-50 disabled:opacity-60"
+                >
+                  {authLoading ? 'Saving PIN…' : 'Save PIN & Open Console'}
+                </button>
+              </form>
+            ) : (
+              <form onSubmit={handleLogin} className="mt-4 space-y-4">
+                <div>
+                  <label htmlFor="admin-pin" className="block text-sm font-semibold text-slate-800">
+                    Admin PIN
+                  </label>
+                  <input
+                    id="admin-pin"
+                    type="password"
+                    value={pinInput}
+                    onChange={(e) => setPinInput(e.target.value)}
+                    placeholder="Enter Admin PIN"
+                    disabled={isLocked}
+                    className="mt-1.5 block w-full rounded-md border border-slate-300 px-3 py-2.5 text-sm text-slate-900 focus:border-[#1f4e79] focus:outline-2 focus:outline-[#1f4e79]/20 disabled:bg-slate-100"
+                  />
+                </div>
+
+                {(authError || isLocked) && (
+                  <div
+                    role="alert"
+                    className="flex items-start gap-2 rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-800"
+                  >
+                    <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-red-700" />
+                    <span>
+                      {authError ||
+                        `Too many wrong attempts. Try again in ${Math.ceil(
+                          (authStatus?.retryAfterSeconds || 600) / 60,
+                        )} minute(s).`}
+                    </span>
+                  </div>
+                )}
+
+                <button
+                  type="submit"
+                  disabled={authLoading || isLocked}
+                  className="w-full rounded-md border border-[#1f4e79] bg-white px-4 py-2.5 text-sm font-semibold text-[#1f4e79] transition-colors hover:bg-slate-50 disabled:opacity-60"
+                >
+                  {authLoading ? 'Verifying…' : 'Login with PIN'}
+                </button>
+              </form>
+            ))}
         </div>
       </div>
     );
