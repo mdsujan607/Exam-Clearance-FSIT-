@@ -3,7 +3,7 @@ import { CheckCircle2, AlertCircle, ArrowRight, FileUp, FileText, X } from 'luci
 import { DEPTS, SEMESTER_PRESETS, type DeptCode } from '../types';
 import { StudentQrCodeCard } from './StudentQrCode';
 
-const MAX_PDF_BYTES = 5 * 1024 * 1024;
+const MAX_PDF_BYTES = 2 * 1024 * 1024;
 
 interface StudentFormViewProps {
   todayDisplay: string;
@@ -84,7 +84,7 @@ export function StudentFormView({
       return;
     }
     if (file.size > MAX_PDF_BYTES) {
-      setErrorMsg('Student Application PDF must be 5 MB or smaller.');
+      setErrorMsg('Approved Student Application PDF must be 2 MB or smaller.');
       e.target.value = '';
       setPdfFile(null);
       return;
@@ -153,6 +153,10 @@ export function StudentFormView({
     }
     if (Number.isNaN(Number(cleanDue)) || Number(cleanDue) < 0) {
       setErrorMsg('Due amount must be a valid non-negative number.');
+      return;
+    }
+    if (!pdfFile) {
+      setErrorMsg('Please upload your Approved Student Application (.pdf, max 2 MB).');
       return;
     }
     if (!agree) {
@@ -538,14 +542,16 @@ export function StudentFormView({
                   >
                     Student Application (PDF){' '}
                     <span className="text-xs font-normal text-slate-500">
-                      (optional · max 5 MB)
-                    </span>
+                      (required · max 2 MB)
+                    </span>{' '}
+                    <span className="text-red-700">*</span>
                   </label>
                   <input
                     ref={fileInputRef}
                     id="application-pdf"
                     name="applicationPdf"
                     type="file"
+                    required
                     accept="application/pdf,.pdf"
                     onChange={handlePdfChange}
                     className="sr-only"
@@ -574,7 +580,7 @@ export function StudentFormView({
                       className="mt-1.5 flex cursor-pointer items-center justify-center gap-2 rounded-md border border-dashed border-slate-300 bg-slate-50 px-4 py-3 text-sm text-slate-700 transition-colors hover:border-[#1f4e79] hover:bg-slate-100"
                     >
                       <FileUp className="h-4 w-4 shrink-0 text-[#1f4e79]" />
-                      <span>Upload signed Student Application (.pdf)</span>
+                      <span>Upload Approved Student Application (.pdf)</span>
                     </label>
                   )}
                 </div>
@@ -657,6 +663,14 @@ export function StudentFormView({
                 </span>
                 <span>
                   Finally, visit the Dean&apos;s Office (FSIT) for approval.
+                </span>
+              </li>
+              <li className="flex items-start gap-2.5">
+                <span className="mt-0.5 shrink-0 font-mono-tabular text-xs font-semibold text-[#1f4e79]">
+                  05.
+                </span>
+                <span>
+                  Upload Approved Student Application by Scanning QR Code.
                 </span>
               </li>
             </ol>

@@ -82,7 +82,7 @@ interface StoreData {
 const DATA_DIR = path.resolve(process.cwd(), 'data');
 const UPLOADS_DIR = path.resolve(DATA_DIR, 'uploads');
 const STORE_PATH = path.resolve(DATA_DIR, 'exam-permissions.json');
-const MAX_PDF_BYTES = 5 * 1024 * 1024;
+const MAX_PDF_BYTES = 2 * 1024 * 1024;
 const SESSION_SECRET =
   process.env.SESSION_SECRET?.trim() || crypto.randomBytes(32).toString('hex');
 
@@ -119,14 +119,14 @@ function saveValidatedPdfBase64(
   }
   const estimatedBytes = Math.floor((cleaned.length * 3) / 4);
   if (estimatedBytes > MAX_PDF_BYTES + 1024) {
-    throw new Error('Student Application PDF must be 5 MB or smaller.');
+    throw new Error('Approved Student Application PDF must be 2 MB or smaller.');
   }
   const buffer = Buffer.from(cleaned, 'base64');
   if (buffer.length < 5 || buffer.subarray(0, 5).toString('ascii') !== '%PDF-') {
     throw new Error('Uploaded file is not a valid PDF document.');
   }
   if (buffer.length > MAX_PDF_BYTES) {
-    throw new Error('Student Application PDF must be 5 MB or smaller.');
+    throw new Error('Approved Student Application PDF must be 2 MB or smaller.');
   }
   if (!fs.existsSync(UPLOADS_DIR)) {
     fs.mkdirSync(UPLOADS_DIR, { recursive: true });
@@ -642,12 +642,14 @@ function recordToSheetRow(r: PermissionRecord): string[] {
 async function startServer() {
   const app = express();
   const defaultJson = express.json({ limit: '1mb' });
-  const submitJson = express.json({ limit: '8mb' });
+  const submitJson = express.json({ limit: '4mb' });
   app.use((req, res, next) => {
     if (req.path === '/api/submit' && req.method === 'POST') {
       submitJson(req, res, (err) => {
         if (err) {
-          res.status(413).json({ error: 'Uploaded PDF is too large. Maximum size is 5 MB.' });
+          res.status(413).json({
+            error: 'Approved Student Application PDF is too large. Maximum size is 2 MB.',
+          });
           return;
         }
         next();
@@ -726,14 +728,18 @@ async function startServer() {
     }
 
     let savedPdf: { fileId: string; fileName: string; fileSize: number } | null = null;
-    if (typeof body.applicationPdfBase64 === 'string' && body.applicationPdfBase64.trim()) {
-      try {
-        savedPdf = saveValidatedPdfBase64(body.applicationPdfBase64, body.applicationPdfName);
-      } catch (pdfErr) {
-        const msg = pdfErr instanceof Error ? pdfErr.message : 'Invalid PDF file.';
-        res.status(400).json({ error: msg });
-        return;
-      }
+    if (typeof body.applicationPdfBase64 !== 'string' || !body.applicationPdfBase64.trim()) {
+      res.status(400).json({
+        error: 'Please upload your Approved Student Application (PDF, max 2 MB).',
+      });
+      return;
+    }
+    try {
+      savedPdf = saveValidatedPdfBase64(body.applicationPdfBase64, body.applicationPdfName);
+    } catch (pdfErr) {
+      const msg = pdfErr instanceof Error ? pdfErr.message : 'Invalid PDF file.';
+      res.status(400).json({ error: msg });
+      return;
     }
 
     try {
