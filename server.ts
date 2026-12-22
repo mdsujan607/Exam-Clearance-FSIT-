@@ -24,6 +24,7 @@ const DEFAULT_BACKUP_EMAIL =
   process.env.ADMIN_EMAIL?.trim() || 'deanoffice-fsit@daffodilvarsity.edu.bd';
 const DEFAULT_SHEET_ID = '1yXHqBalriycyyW6Ow3WSj-4pWKz0N72ZtbWX6BwWI0k';
 const DEFAULT_SHEET_NAME = 'Exam Permission';
+const DEFAULT_WEBHOOK_URL = process.env.GOOGLE_SHEET_WEBHOOK_URL?.trim() || '';
 
 const HEADERS = [
   'Timestamp',
@@ -71,6 +72,8 @@ function defaultSheetSettings(): SheetSettings {
     spreadsheetUrl: `https://docs.google.com/spreadsheets/d/${DEFAULT_SHEET_ID}/edit`,
     sheetName: DEFAULT_SHEET_NAME,
     lastSyncedAt: null,
+    webhookUrl: DEFAULT_WEBHOOK_URL,
+    lastWebhookAt: null,
   };
 }
 
@@ -118,6 +121,11 @@ function readStore(): StoreData {
             ? s.sheetName.trim()
             : defaults.sheetName,
         lastSyncedAt: typeof s?.lastSyncedAt === 'string' ? s.lastSyncedAt : null,
+        webhookUrl:
+          typeof s?.webhookUrl === 'string' && s.webhookUrl.trim()
+            ? s.webhookUrl.trim()
+            : defaults.webhookUrl,
+        lastWebhookAt: typeof s?.lastWebhookAt === 'string' ? s.lastWebhookAt : null,
       },
     };
   } catch {
@@ -278,6 +286,69 @@ function parseSpreadsheetId(input: string): string {
 
 function escapeSheetTitle(tabName: string): string {
   return `'${tabName.replace(/'/g, "''")}'`;
+}
+
+function isValidAppsScriptWebhookUrl(input: string): boolean {
+  const trimmed = input.trim();
+  if (!trimmed) return false;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'https:') return false;
+    if (parsed.hostname !== 'script.google.com') return false;
+    return /^\/macros\/s\/[a-zA-Z0-9_-]+\/exec$/.test(parsed.pathname);
+  } catch {
+    return false;
+  }
+}
+
+async function callAppsScriptWebhook(
+  webhookUrl: string,
+  payload: Record<string, unknown>,
+): Promise<{ ok: boolean; error?: string; appended?: number; updated?: number }> {
+  if (!isValidAppsScriptWebhookUrl(webhookUrl)) {
+    return {
+      ok: false,
+      error:
+        'Webhook URL must start with https://script.google.com/macros/s/ and end with /exec.',
+    };
+  }
+  try {
+    const resp = await fetch(webhookUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify(payload),
+      redirect: 'follow',
+      signal: AbortSignal.timeout(12000),
+    });
+    const text = await resp.text();
+    if (!resp.ok) {
+      return { ok: false, error: `Google Apps Script returned HTTP ${resp.status}.` };
+    }
+    try {
+      const parsed = JSON.parse(text) as {
+        ok?: boolean;
+        error?: string;
+        appended?: number;
+        updated?: number;
+      };
+      if (parsed.ok === false) {
+        return { ok: false, error: parsed.error || 'Apps Script rejected the backup request.' };
+      }
+      return { ok: true, appended: parsed.appended, updated: parsed.updated };
+    } catch {
+      if (/accounts\.google\.com/i.test(text) || /<html/i.test(text)) {
+        return {
+          ok: false,
+          error:
+            'Apps Script returned a login page. Set Web App access to "Anyone" and redeploy a new version.',
+        };
+      }
+      return { ok: true };
+    }
+  } catch (err) {
+    console.error('Apps Script webhook error:', err);
+    return { ok: false, error: 'Could not reach the Google Apps Script Web App URL.' };
+  }
 }
 
 async function googleSheetsFetch(
@@ -480,6 +551,7 @@ async function startServer() {
       depts: DEPTS,
       remindEveryDays: REMIND_EVERY_DAYS,
       backupEmail: store.sheetSettings.backupEmail,
+      autoBackupActive: isValidAppsScriptWebhookUrl(store.sheetSettings.webhookUrl || ''),
     });
   });
 
@@ -558,9 +630,46 @@ async function startServer() {
         };
         store.records.push(record);
         writeStore(store);
-        return { ok: true, id: studentId, date: today, record };
+        return {
+          ok: true,
+          id: studentId,
+          date: today,
+          record,
+          webhookUrl: store.sheetSettings.webhookUrl || '',
+          sheetName: store.sheetSettings.sheetName || DEFAULT_SHEET_NAME,
+          spreadsheetId: store.sheetSettings.spreadsheetId || DEFAULT_SHEET_ID,
+        };
       });
-      res.status(201).json(result);
+
+      let backedUpToSheet = false;
+      if (isValidAppsScriptWebhookUrl(result.webhookUrl)) {
+        const hookRes = await callAppsScriptWebhook(result.webhookUrl, {
+          action: 'upsert',
+          spreadsheetId: result.spreadsheetId,
+          sheetName: result.sheetName,
+          headers: HEADERS,
+          records: [result.record],
+        });
+        if (hookRes.ok) {
+          backedUpToSheet = true;
+          const syncedAt = formatDhakaTimestamp();
+          await withLock(() => {
+            const store = readStore();
+            const found = store.records.find((r) => r.id === result.record.id);
+            if (found) found.sheetSynced = true;
+            store.sheetSettings.lastWebhookAt = syncedAt;
+            store.sheetSettings.lastSyncedAt = syncedAt;
+            writeStore(store);
+          });
+        }
+      }
+
+      res.status(201).json({
+        ok: true,
+        id: result.id,
+        date: result.date,
+        backedUpToSheet,
+      });
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Unable to save submission.';
       res.status(409).json({ error: msg });
@@ -760,6 +869,32 @@ async function startServer() {
         }
       }
 
+      const snapshotAfter = readStore();
+      if (isValidAppsScriptWebhookUrl(snapshotAfter.sheetSettings.webhookUrl || '')) {
+        const hookRes = await callAppsScriptWebhook(
+          snapshotAfter.sheetSettings.webhookUrl || '',
+          {
+            action: 'upsert',
+            spreadsheetId: snapshotAfter.sheetSettings.spreadsheetId,
+            sheetName: snapshotAfter.sheetSettings.sheetName || DEFAULT_SHEET_NAME,
+            headers: HEADERS,
+            records: [updated],
+          },
+        );
+        if (hookRes.ok) {
+          const syncedAt = formatDhakaTimestamp();
+          updated.sheetSynced = true;
+          await withLock(() => {
+            const store = readStore();
+            const found = store.records.find((r) => r.id === updated.id);
+            if (found) found.sheetSynced = true;
+            store.sheetSettings.lastWebhookAt = syncedAt;
+            store.sheetSettings.lastSyncedAt = syncedAt;
+            writeStore(store);
+          });
+        }
+      }
+
       res.json({ ok: true, record: updated, emailDelivery, googleAuthExpired });
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Action failed.';
@@ -859,24 +994,52 @@ async function startServer() {
       }
     }
 
-    const logged = await withLock(() => {
-      const store = readStore();
-      const targetRec = store.records.find((r) => r.id === recordId);
-      if (!targetRec) throw new Error('Record not found.');
-      const entry = recordEmail(store, {
-        to: recipientEmail,
-        subject,
-        body: message,
-        kind: 'followup',
-        studentId: targetRec.studentId,
-        phone: targetRec.phone,
-        deliveryStatus,
+    const { entry: logged, updatedRecord, webhookUrl, sheetName, spreadsheetId } =
+      await withLock(() => {
+        const store = readStore();
+        const targetRec = store.records.find((r) => r.id === recordId);
+        if (!targetRec) throw new Error('Record not found.');
+        const entry = recordEmail(store, {
+          to: recipientEmail,
+          subject,
+          body: message,
+          kind: 'followup',
+          studentId: targetRec.studentId,
+          phone: targetRec.phone,
+          deliveryStatus,
+        });
+        targetRec.remind = formatDhakaIso();
+        targetRec.sheetSynced = false;
+        writeStore(store);
+        return {
+          entry,
+          updatedRecord: targetRec,
+          webhookUrl: store.sheetSettings.webhookUrl || '',
+          sheetName: store.sheetSettings.sheetName || DEFAULT_SHEET_NAME,
+          spreadsheetId: store.sheetSettings.spreadsheetId || DEFAULT_SHEET_ID,
+        };
       });
-      targetRec.remind = formatDhakaIso();
-      targetRec.sheetSynced = false;
-      writeStore(store);
-      return entry;
-    });
+
+    if (isValidAppsScriptWebhookUrl(webhookUrl)) {
+      const hookRes = await callAppsScriptWebhook(webhookUrl, {
+        action: 'upsert',
+        spreadsheetId,
+        sheetName,
+        headers: HEADERS,
+        records: [updatedRecord],
+      });
+      if (hookRes.ok) {
+        const syncedAt = formatDhakaTimestamp();
+        await withLock(() => {
+          const store = readStore();
+          const found = store.records.find((r) => r.id === updatedRecord.id);
+          if (found) found.sheetSynced = true;
+          store.sheetSettings.lastWebhookAt = syncedAt;
+          store.sheetSettings.lastSyncedAt = syncedAt;
+          writeStore(store);
+        });
+      }
+    }
 
     res.json({ ok: true, deliveryStatus, googleAuthExpired, gmailError, entry: logged });
   });
@@ -915,6 +1078,101 @@ async function startServer() {
       return store.sheetSettings;
     });
     res.json({ ok: true, sheetSettings: saved });
+  });
+
+  app.post('/api/admin/webhook-settings', requireAdmin, async (req, res) => {
+    const rawUrl = typeof req.body?.webhookUrl === 'string' ? req.body.webhookUrl.trim() : '';
+    if (rawUrl && !isValidAppsScriptWebhookUrl(rawUrl)) {
+      res.status(400).json({
+        error:
+          'Enter a valid Google Apps Script Web App URL starting with https://script.google.com/macros/s/ and ending with /exec.',
+      });
+      return;
+    }
+    const saved = await withLock(() => {
+      const store = readStore();
+      store.sheetSettings = {
+        ...store.sheetSettings,
+        webhookUrl: rawUrl,
+      };
+      writeStore(store);
+      return store.sheetSettings;
+    });
+    res.json({ ok: true, sheetSettings: saved });
+  });
+
+  app.post('/api/admin/webhook/test', requireAdmin, async (req, res) => {
+    const rawUrl =
+      typeof req.body?.webhookUrl === 'string'
+        ? req.body.webhookUrl.trim()
+        : readStore().sheetSettings.webhookUrl || '';
+    if (!isValidAppsScriptWebhookUrl(rawUrl)) {
+      res.status(400).json({
+        error:
+          'Enter a valid Google Apps Script Web App URL (https://script.google.com/macros/s/.../exec).',
+      });
+      return;
+    }
+    const snapshot = readStore();
+    const hookRes = await callAppsScriptWebhook(rawUrl, {
+      action: 'ping',
+      spreadsheetId: snapshot.sheetSettings.spreadsheetId,
+      sheetName: snapshot.sheetSettings.sheetName || DEFAULT_SHEET_NAME,
+      headers: HEADERS,
+    });
+    if (!hookRes.ok) {
+      res.status(502).json({ error: hookRes.error || 'Webhook test failed.' });
+      return;
+    }
+    const checkedAt = formatDhakaTimestamp();
+    await withLock(() => {
+      const store = readStore();
+      store.sheetSettings.webhookUrl = rawUrl;
+      store.sheetSettings.lastWebhookAt = checkedAt;
+      writeStore(store);
+    });
+    res.json({ ok: true, checkedAt });
+  });
+
+  app.post('/api/admin/webhook/sync-all', requireAdmin, async (req, res) => {
+    const snapshot = readStore();
+    const rawUrl =
+      typeof req.body?.webhookUrl === 'string' && req.body.webhookUrl.trim()
+        ? req.body.webhookUrl.trim()
+        : snapshot.sheetSettings.webhookUrl || '';
+    if (!isValidAppsScriptWebhookUrl(rawUrl)) {
+      res.status(400).json({
+        error: 'Save a valid Google Apps Script Web App URL first.',
+      });
+      return;
+    }
+    const hookRes = await callAppsScriptWebhook(rawUrl, {
+      action: 'upsert',
+      spreadsheetId: snapshot.sheetSettings.spreadsheetId,
+      sheetName: snapshot.sheetSettings.sheetName || DEFAULT_SHEET_NAME,
+      headers: HEADERS,
+      records: snapshot.records,
+    });
+    if (!hookRes.ok) {
+      res.status(502).json({ error: hookRes.error || 'Backup sync failed.' });
+      return;
+    }
+    const syncedAt = formatDhakaTimestamp();
+    await withLock(() => {
+      const store = readStore();
+      store.sheetSettings.webhookUrl = rawUrl;
+      store.sheetSettings.lastWebhookAt = syncedAt;
+      store.sheetSettings.lastSyncedAt = syncedAt;
+      for (const r of store.records) r.sheetSynced = true;
+      writeStore(store);
+    });
+    res.json({
+      ok: true,
+      total: snapshot.records.length,
+      appended: hookRes.appended ?? 0,
+      updated: hookRes.updated ?? 0,
+      syncedAt,
+    });
   });
 
   app.post('/api/admin/sheets/inspect', requireAdmin, async (req, res) => {

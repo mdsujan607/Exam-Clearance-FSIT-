@@ -17,6 +17,7 @@ interface SubmittedReceipt {
   due: string;
   dueDate: string;
   email: string;
+  backedUpToSheet?: boolean;
 }
 
 export function StudentFormView({
@@ -103,6 +104,7 @@ export function StudentFormView({
         ok?: boolean;
         id?: string;
         date?: string;
+        backedUpToSheet?: boolean;
         error?: string;
       };
       if (!res.ok || !data.ok) {
@@ -116,6 +118,7 @@ export function StudentFormView({
         due: cleanDue,
         dueDate,
         email: cleanEmail,
+        backedUpToSheet: data.backedUpToSheet,
       });
     } catch {
       setErrorMsg('Network error while submitting request. Please try again.');
@@ -200,7 +203,14 @@ export function StudentFormView({
                     <dt className="text-xs font-medium text-slate-500">
                       FSIT System Admin &amp; Office Support
                     </dt>
-                    <dd className="mt-1 text-sm text-slate-900">{backupEmail}</dd>
+                    <dd className="mt-1 text-sm text-slate-900">
+                      {backupEmail}
+                      {receipt.backedUpToSheet && (
+                        <span className="ml-2 text-xs font-medium text-emerald-700">
+                          · Backed up to Google Sheet
+                        </span>
+                      )}
+                    </dd>
                   </div>
                 </dl>
 

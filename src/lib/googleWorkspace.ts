@@ -63,6 +63,11 @@ export async function signInWithGoogleSheets(): Promise<{
         `Domain "${host}" is not authorized yet. Add "${host}" in Firebase Console (${firebaseConfig.projectId}) → Authentication → Settings → Authorized domains, then retry.`,
       );
     }
+    if (code === 'auth/popup-closed-by-user') {
+      throw new Error(
+        'Google Sign-In popup was closed before completing. If you saw "Access blocked: Error 403: access_denied", add deanoffice-fsit@daffodilvarsity.edu.bd as a Test User in Google Cloud Console, or use the Automatic Student Form Backup Webhook below.',
+      );
+    }
     throw err;
   } finally {
     isSigningIn = false;

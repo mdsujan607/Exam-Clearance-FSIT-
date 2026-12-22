@@ -43,6 +43,8 @@ export interface SheetSettings {
   spreadsheetId: string;
   sheetName: string;
   lastSyncedAt: string | null;
+  webhookUrl?: string;
+  lastWebhookAt?: string | null;
 }
 
 export interface SheetTabInfo {
