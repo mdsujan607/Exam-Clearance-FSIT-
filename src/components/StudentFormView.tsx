@@ -1,6 +1,6 @@
-import { useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
+import { useRef, useState, type ChangeEvent, type FormEvent } from 'react';
 import { CheckCircle2, AlertCircle, ArrowRight, FileUp, FileText, X } from 'lucide-react';
-import { DEPTS, SEMESTER_PRESETS, type DeptCode } from '../types';
+import { DEPTS, type DeptCode } from '../types';
 import { StudentQrCodeCard } from './StudentQrCode';
 
 const MAX_PDF_BYTES = 2 * 1024 * 1024;
@@ -10,7 +10,6 @@ interface StudentFormViewProps {
   todayIso: string;
   backupEmail: string;
   semesterName: string;
-  semesterOptions: string[];
   onOpenAdmin: () => void;
 }
 
@@ -31,7 +30,6 @@ export function StudentFormView({
   todayIso,
   backupEmail,
   semesterName,
-  semesterOptions,
   onOpenAdmin,
 }: StudentFormViewProps) {
   const [studentId, setStudentId] = useState('');
@@ -43,7 +41,6 @@ export function StudentFormView({
   const [dueDate, setDueDate] = useState('');
   const [agree, setAgree] = useState(false);
 
-  const [selectedSemester, setSelectedSemester] = useState(semesterName);
   const [pdfFile, setPdfFile] = useState<{ name: string; size: number; base64: string } | null>(
     null,
   );
@@ -52,21 +49,6 @@ export function StudentFormView({
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
   const [receipt, setReceipt] = useState<SubmittedReceipt | null>(null);
-
-  useEffect(() => {
-    setSelectedSemester(semesterName);
-  }, [semesterName]);
-
-  const visibleSemesterButtons = useMemo(() => {
-    const base =
-      Array.isArray(semesterOptions) && semesterOptions.length > 0
-        ? semesterOptions
-        : [...SEMESTER_PRESETS];
-    if (semesterName && !base.some((opt) => opt.toLowerCase() === semesterName.toLowerCase())) {
-      return [semesterName, ...base];
-    }
-    return base;
-  }, [semesterOptions, semesterName]);
 
   function handlePdfChange(e: ChangeEvent<HTMLInputElement>) {
     setErrorMsg('');
@@ -123,7 +105,6 @@ export function StudentFormView({
     setDue('');
     setDueDate('');
     setAgree(false);
-    setSelectedSemester(semesterName);
     clearPdf();
     setErrorMsg('');
     setReceipt(null);
@@ -177,7 +158,7 @@ export function StudentFormView({
           guardian: cleanGuardian,
           due: cleanDue,
           dueDate,
-          semesterName: selectedSemester || semesterName,
+          semesterName,
           agree,
           ...(pdfFile
             ? {
@@ -207,7 +188,7 @@ export function StudentFormView({
         due: cleanDue,
         dueDate,
         email: cleanEmail,
-        semesterName: data.semesterName || selectedSemester || semesterName,
+        semesterName: data.semesterName || semesterName,
         applicationFileName: data.applicationFileName || pdfFile?.name,
         backedUpToSheet: data.backedUpToSheet,
       });
@@ -393,36 +374,14 @@ export function StudentFormView({
                 </div>
 
                 <div>
-                  <span
-                    id="semester-name-label"
-                    className="block text-sm font-semibold text-slate-800"
-                  >
-                    Semester Name <span className="text-red-700">*</span>
+                  <span className="block text-sm font-semibold text-slate-800">
+                    Semester Name
                   </span>
-                  <div
-                    role="radiogroup"
-                    aria-labelledby="semester-name-label"
-                    className="mt-1.5 flex flex-wrap gap-2"
-                  >
-                    {visibleSemesterButtons.map((opt) => {
-                      const active = selectedSemester === opt;
-                      return (
-                        <button
-                          key={opt}
-                          type="button"
-                          role="radio"
-                          aria-checked={active}
-                          onClick={() => setSelectedSemester(opt)}
-                          className={`rounded border px-3 py-2 text-xs font-medium transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1f4e79] ${
-                            active
-                              ? 'border-[#1f4e79] bg-[#1f4e79] text-white'
-                              : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
-                          }`}
-                        >
-                          {opt}
-                        </button>
-                      );
-                    })}
+                  <div className="mt-1.5 flex items-center justify-between rounded-md border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm font-semibold text-[#1f4e79]">
+                    <span>{semesterName}</span>
+                    <span className="text-xs font-normal text-slate-500">
+                      Current active semester
+                    </span>
                   </div>
                 </div>
 

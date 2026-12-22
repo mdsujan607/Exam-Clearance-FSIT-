@@ -811,7 +811,8 @@ export function AdminConsoleView({
       <div className="mb-6 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-slate-200 bg-white px-4 py-3 sm:px-5">
         <div className="flex flex-wrap items-center gap-2">
           <span className="text-xs font-semibold text-slate-800 whitespace-nowrap shrink-0">
-            Active Semester:
+            Active Semester{' '}
+            <span className="font-normal text-slate-500">(only selected shown to students):</span>
           </span>
           {semesterButtons.map((option) => {
             const isActive = (dashboard?.semesterName || semesterButtons[0]) === option;

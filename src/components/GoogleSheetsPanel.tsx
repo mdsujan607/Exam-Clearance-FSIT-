@@ -20,6 +20,28 @@ function safeCell_(v) {
   return /^[=+\\-@\\t\\r]/.test(s) ? "'" + s : s;
 }
 
+function sanitizeTabName_(raw, fallback) {
+  var s = String(raw || fallback || 'Exam Permission')
+    .replace(/[\\r\\n\\x00-\\x1f\\x7f]/g, '')
+    .replace(/\\[/g, '(')
+    .replace(/\\]/g, ')')
+    .replace(/[:\\\\/?*]/g, ' ')
+    .replace(/\\s+/g, ' ')
+    .trim();
+  if (!s) s = String(fallback || 'Exam Permission').trim() || 'Exam Permission';
+  return s.length > 100 ? s.slice(0, 100).trim() : s;
+}
+
+function ensureSheetTab_(ss, tabName, headers) {
+  var safeName = sanitizeTabName_(tabName, 'Exam Permission');
+  var sh = ss.getSheetByName(safeName) || ss.insertSheet(safeName);
+  if (sh.getLastRow() === 0 || sh.getRange(1, 12).getValue() !== 'Payment' || sh.getRange(1, 14).getValue() !== 'Semester' || sh.getRange(1, 15).getValue() !== 'Application PDF') {
+    sh.getRange(1, 1, 1, headers.length).setValues([headers]).setFontWeight('bold');
+    sh.setFrozenRows(1);
+  }
+  return sh;
+}
+
 function doPost(e) {
   var lock = LockService.getScriptLock();
   lock.waitLock(20000);
@@ -28,59 +50,69 @@ function doPost(e) {
     var ss = payload.spreadsheetId
       ? SpreadsheetApp.openById(payload.spreadsheetId)
       : SpreadsheetApp.getActiveSpreadsheet();
-    var tabName = payload.sheetName || 'Exam Permission';
+    var fallbackTab = sanitizeTabName_(payload.sheetName, 'Exam Permission');
     var headers = payload.headers || [
       'Timestamp','Permission Date','Student ID','Dept.','Contact Number Student',
       'Contact Number Guardian','Due Amount','Due Payment Date','Email ID',
       'Status','Approved At','Payment','Last Reminder','Semester','Application PDF'
     ];
-    var sh = ss.getSheetByName(tabName) || ss.insertSheet(tabName);
-    if (sh.getLastRow() === 0 || sh.getRange(1, 12).getValue() !== 'Payment' || sh.getRange(1, 14).getValue() !== 'Semester' || sh.getRange(1, 15).getValue() !== 'Application PDF') {
-      sh.getRange(1, 1, 1, headers.length).setValues([headers]).setFontWeight('bold');
-      sh.setFrozenRows(1);
-    }
-    if (payload.action === 'ping') {
-      return ContentService.createTextOutput(JSON.stringify({ ok: true, sheet: tabName }))
+    if (payload.action === 'ping' || payload.action === 'ensureTab') {
+      var ensured = ensureSheetTab_(ss, fallbackTab, headers);
+      return ContentService.createTextOutput(JSON.stringify({ ok: true, sheet: ensured.getName() }))
         .setMimeType(ContentService.MimeType.JSON);
     }
     var records = Array.isArray(payload.records) ? payload.records : [];
-    var lastRow = sh.getLastRow();
-    var keyMap = {};
-    if (lastRow > 1) {
-      var keys = sh.getRange(2, 2, lastRow - 1, 2).getDisplayValues();
-      for (var i = 0; i < keys.length; i++) {
-        keyMap[String(keys[i][0]).trim() + '|' + String(keys[i][1]).trim().toUpperCase()] = i + 2;
-      }
-    }
-    var appended = 0, updated = 0;
+    var grouped = {};
     for (var j = 0; j < records.length; j++) {
-      var r = records[j];
-      var rowVals = [
-        safeCell_(r.timestamp), safeCell_(r.pdate), safeCell_(String(r.studentId || '').toUpperCase()),
-        safeCell_(r.dept), safeCell_(r.phone), safeCell_(r.guardian),
-        safeCell_(r.due), safeCell_(r.dueDate), safeCell_(r.email),
-        safeCell_(r.status || 'Pending'), safeCell_(r.approved || ''),
-        safeCell_(r.pay || 'Due'), safeCell_(r.remind || ''),
-        safeCell_(r.semesterName || ''),
-        safeCell_(r.applicationFileName || '')
-      ];
-      var k = String(r.pdate || '').trim() + '|' + String(r.studentId || '').trim().toUpperCase();
-      var targetRow = keyMap[k];
-      if (targetRow) {
-        var upd = sh.getRange(targetRow, 1, 1, headers.length);
-        upd.setNumberFormat('@');
-        upd.setValues([rowVals]);
-        updated++;
-      } else {
-        var nextRow = sh.getLastRow() + 1;
-        var ins = sh.getRange(nextRow, 1, 1, headers.length);
-        ins.setNumberFormat('@');
-        ins.setValues([rowVals]);
-        keyMap[k] = nextRow;
-        appended++;
+      var rec = records[j];
+      var tabKey = sanitizeTabName_(rec.semesterName || fallbackTab, fallbackTab);
+      if (!grouped[tabKey]) grouped[tabKey] = [];
+      grouped[tabKey].push(rec);
+    }
+    var appended = 0, updated = 0, tabs = [];
+    var tabNames = Object.keys(grouped);
+    for (var t = 0; t < tabNames.length; t++) {
+      var targetTab = tabNames[t];
+      var sh = ensureSheetTab_(ss, targetTab, headers);
+      tabs.push(sh.getName());
+      var lastRow = sh.getLastRow();
+      var keyMap = {};
+      if (lastRow > 1) {
+        var keys = sh.getRange(2, 2, lastRow - 1, 2).getDisplayValues();
+        for (var i = 0; i < keys.length; i++) {
+          keyMap[String(keys[i][0]).trim() + '|' + String(keys[i][1]).trim().toUpperCase()] = i + 2;
+        }
+      }
+      var list = grouped[targetTab];
+      for (var m = 0; m < list.length; m++) {
+        var r = list[m];
+        var rowVals = [
+          safeCell_(r.timestamp), safeCell_(r.pdate), safeCell_(String(r.studentId || '').toUpperCase()),
+          safeCell_(r.dept), safeCell_(r.phone), safeCell_(r.guardian),
+          safeCell_(r.due), safeCell_(r.dueDate), safeCell_(r.email),
+          safeCell_(r.status || 'Pending'), safeCell_(r.approved || ''),
+          safeCell_(r.pay || 'Due'), safeCell_(r.remind || ''),
+          safeCell_(r.semesterName || ''),
+          safeCell_(r.applicationFileName || '')
+        ];
+        var k = String(r.pdate || '').trim() + '|' + String(r.studentId || '').trim().toUpperCase();
+        var targetRow = keyMap[k];
+        if (targetRow) {
+          var upd = sh.getRange(targetRow, 1, 1, headers.length);
+          upd.setNumberFormat('@');
+          upd.setValues([rowVals]);
+          updated++;
+        } else {
+          var nextRow = sh.getLastRow() + 1;
+          var ins = sh.getRange(nextRow, 1, 1, headers.length);
+          ins.setNumberFormat('@');
+          ins.setValues([rowVals]);
+          keyMap[k] = nextRow;
+          appended++;
+        }
       }
     }
-    return ContentService.createTextOutput(JSON.stringify({ ok: true, appended: appended, updated: updated }))
+    return ContentService.createTextOutput(JSON.stringify({ ok: true, appended: appended, updated: updated, tabs: tabs }))
       .setMimeType(ContentService.MimeType.JSON);
   } catch (err) {
     return ContentService.createTextOutput(JSON.stringify({ ok: false, error: String(err) }))
@@ -227,11 +259,12 @@ export function GoogleSheetsPanel({
               </h2>
             </div>
             <p className="mt-1 text-sm text-slate-600">
-              Writes every student submission directly into{' '}
+              Automatically creates a separate tab for each semester (e.g.{' '}
               <span className="font-mono-tabular text-xs font-medium text-slate-800">
-                {sheetSettings.sheetName}
-              </span>{' '}
-              as a backup—works 24/7 even without Google Sign-In or OAuth verification.
+                Fall 2026 (Final)
+              </span>
+              ) and backs up every student submission into its own semester sheet—works 24/7 even
+              without Google Sign-In.
             </p>
           </div>
           <span
@@ -496,6 +529,7 @@ export function GoogleSheetsPanel({
         appended?: number;
         updated?: number;
         imported?: number;
+        tabsSynced?: string[];
         sheetSettings?: SheetSettings;
       };
       if (!res.ok) {
@@ -517,8 +551,12 @@ export function GoogleSheetsPanel({
           data.sheetSettings.sheetName,
         );
       } else if (kind === 'sync') {
+        const tabsText =
+          Array.isArray(data.tabsSynced) && data.tabsSynced.length > 0
+            ? ` across semester tab(s): ${data.tabsSynced.join(', ')}`
+            : '';
         setPanelMsg({
-          text: `Synced to Google Sheet: ${data.appended ?? 0} row(s) appended, ${data.updated ?? 0} row(s) updated.`,
+          text: `Synced to Google Sheet${tabsText} (${data.appended ?? 0} row(s) appended, ${data.updated ?? 0} row(s) updated).`,
           tone: 'ok',
         });
         await onRefreshDashboard();

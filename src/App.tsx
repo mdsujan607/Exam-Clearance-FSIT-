@@ -155,7 +155,6 @@ export default function App() {
             todayIso={meta.todayIso}
             backupEmail={meta.backupEmail}
             semesterName={meta.semesterName}
-            semesterOptions={meta.semesterOptions}
             onOpenAdmin={() => navigate('admin')}
           />
         )}

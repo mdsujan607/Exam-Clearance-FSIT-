@@ -53,6 +53,17 @@ function normalizeSemesterOptions(input: unknown, fallbackActive = DEFAULT_SEMES
   return out;
 }
 
+function sanitizeSheetTabName(raw: unknown, fallback = DEFAULT_SHEET_NAME): string {
+  const cleaned = cleanSemesterLabel(raw)
+    .replace(/\[/g, '(')
+    .replace(/\]/g, ')')
+    .replace(/[:\\/?*]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const safe = cleaned || cleanSemesterLabel(fallback) || DEFAULT_SHEET_NAME;
+  return safe.length > 100 ? safe.slice(0, 100).trim() : safe;
+}
+
 const HEADERS = [
   'Timestamp',
   'Permission Date',
@@ -692,7 +703,6 @@ async function startServer() {
     const due = clean(body.due);
     const dueDate = clean(body.dueDate);
     const agree = body.agree === true;
-    const requestedSemester = clean(body.semesterName).replace(/[\r\n\0-\x1f\x7f]/g, '').trim();
 
     if (!studentId || !dept || !phone || !guardian || !due || !dueDate || !email) {
       res.status(400).json({ error: 'Please fill in all fields.' });
@@ -720,10 +730,6 @@ async function startServer() {
     }
     if (!/^\d{4}-\d{2}-\d{2}$/.test(dueDate)) {
       res.status(400).json({ error: 'Enter a valid due payment date.' });
-      return;
-    }
-    if (requestedSemester.length > 80) {
-      res.status(400).json({ error: 'Semester name must be 80 characters or fewer.' });
       return;
     }
 
@@ -770,8 +776,7 @@ async function startServer() {
           approved: '',
           pay: 'Due',
           remind: '',
-          semesterName:
-            requestedSemester || store.sheetSettings.semesterName || DEFAULT_SEMESTER_NAME,
+          semesterName: store.sheetSettings.semesterName || DEFAULT_SEMESTER_NAME,
           ...(savedPdf
             ? {
                 applicationFileId: savedPdf.fileId,
@@ -791,7 +796,10 @@ async function startServer() {
           applicationFileName: record.applicationFileName,
           record,
           webhookUrl: store.sheetSettings.webhookUrl || '',
-          sheetName: store.sheetSettings.sheetName || DEFAULT_SHEET_NAME,
+          sheetName: sanitizeSheetTabName(
+            record.semesterName,
+            store.sheetSettings.sheetName || DEFAULT_SHEET_NAME,
+          ),
           spreadsheetId: store.sheetSettings.spreadsheetId || DEFAULT_SHEET_ID,
         };
       });
@@ -802,6 +810,7 @@ async function startServer() {
           action: 'upsert',
           spreadsheetId: result.spreadsheetId,
           sheetName: result.sheetName,
+          semesterTabMode: true,
           headers: HEADERS,
           records: [result.record],
         });
@@ -1055,7 +1064,11 @@ async function startServer() {
           {
             action: 'upsert',
             spreadsheetId: snapshotAfter.sheetSettings.spreadsheetId,
-            sheetName: snapshotAfter.sheetSettings.sheetName || DEFAULT_SHEET_NAME,
+            sheetName: sanitizeSheetTabName(
+              updated.semesterName,
+              snapshotAfter.sheetSettings.sheetName || DEFAULT_SHEET_NAME,
+            ),
+            semesterTabMode: true,
             headers: HEADERS,
             records: [updated],
           },
@@ -1203,7 +1216,8 @@ async function startServer() {
       const hookRes = await callAppsScriptWebhook(webhookUrl, {
         action: 'upsert',
         spreadsheetId,
-        sheetName,
+        sheetName: sanitizeSheetTabName(updatedRecord.semesterName, sheetName),
+        semesterTabMode: true,
         headers: HEADERS,
         records: [updatedRecord],
       });
@@ -1305,9 +1319,33 @@ async function startServer() {
         semesterOptions: nextOptions,
       };
       writeStore(store);
-      return { semesterName: nextActive, semesterOptions: nextOptions };
+      return {
+        semesterName: nextActive,
+        semesterOptions: nextOptions,
+        webhookUrl: store.sheetSettings.webhookUrl || '',
+        spreadsheetId: store.sheetSettings.spreadsheetId || DEFAULT_SHEET_ID,
+      };
     });
-    res.json({ ok: true, ...saved });
+
+    let sheetTabCreated = false;
+    const semesterTabName = sanitizeSheetTabName(saved.semesterName, DEFAULT_SHEET_NAME);
+    if (isValidAppsScriptWebhookUrl(saved.webhookUrl)) {
+      const hookRes = await callAppsScriptWebhook(saved.webhookUrl, {
+        action: 'ensureTab',
+        spreadsheetId: saved.spreadsheetId,
+        sheetName: semesterTabName,
+        headers: HEADERS,
+      });
+      sheetTabCreated = hookRes.ok;
+    }
+
+    res.json({
+      ok: true,
+      semesterName: saved.semesterName,
+      semesterOptions: saved.semesterOptions,
+      sheetTabName: semesterTabName,
+      sheetTabCreated,
+    });
   });
 
   app.post('/api/admin/record-semester', requireAdmin, async (req, res) => {
@@ -1335,7 +1373,11 @@ async function startServer() {
         const hookRes = await callAppsScriptWebhook(snapshot.sheetSettings.webhookUrl || '', {
           action: 'upsert',
           spreadsheetId: snapshot.sheetSettings.spreadsheetId,
-          sheetName: snapshot.sheetSettings.sheetName || DEFAULT_SHEET_NAME,
+          sheetName: sanitizeSheetTabName(
+            updated.semesterName,
+            snapshot.sheetSettings.sheetName || DEFAULT_SHEET_NAME,
+          ),
+          semesterTabMode: true,
           headers: HEADERS,
           records: [updated],
         });
@@ -1450,7 +1492,11 @@ async function startServer() {
     const hookRes = await callAppsScriptWebhook(rawUrl, {
       action: 'upsert',
       spreadsheetId: snapshot.sheetSettings.spreadsheetId,
-      sheetName: snapshot.sheetSettings.sheetName || DEFAULT_SHEET_NAME,
+      sheetName: sanitizeSheetTabName(
+        snapshot.sheetSettings.semesterName,
+        snapshot.sheetSettings.sheetName || DEFAULT_SHEET_NAME,
+      ),
+      semesterTabMode: true,
       headers: HEADERS,
       records: snapshot.records,
     });
@@ -1659,7 +1705,7 @@ async function startServer() {
         ? req.body.spreadsheetUrl
         : snapshot.sheetSettings.spreadsheetId,
     );
-    const tabName =
+    const fallbackTab =
       (typeof req.body?.sheetName === 'string' && req.body.sheetName.trim()) ||
       snapshot.sheetSettings.sheetName ||
       DEFAULT_SHEET_NAME;
@@ -1669,118 +1715,205 @@ async function startServer() {
       return;
     }
 
-    const readRange = encodeURIComponent(`${escapeSheetTitle(tabName)}!A1:O`);
-    const existingResp = await googleSheetsFetch(
-      googleToken,
-      `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${readRange}`,
-    );
+    // Group records by semester-wise worksheet tab name
+    const recordsByTab = new Map<string, PermissionRecord[]>();
+    for (const rec of snapshot.records) {
+      const semTab = sanitizeSheetTabName(
+        rec.semesterName || snapshot.sheetSettings.semesterName || fallbackTab,
+        fallbackTab,
+      );
+      const list = recordsByTab.get(semTab) || [];
+      list.push(rec);
+      recordsByTab.set(semTab, list);
+    }
 
-    if (!existingResp.ok) {
-      res.status(existingResp.status).json({
+    const activeSemTab = sanitizeSheetTabName(
+      snapshot.sheetSettings.semesterName || fallbackTab,
+      fallbackTab,
+    );
+    if (!recordsByTab.has(activeSemTab)) {
+      recordsByTab.set(activeSemTab, []);
+    }
+
+    // Fetch existing tab titles so missing semester sheets can be created automatically
+    const metaResp = await googleSheetsFetch(
+      googleToken,
+      `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}?fields=sheets.properties.title`,
+    );
+    if (!metaResp.ok) {
+      res.status(metaResp.status).json({
         error: getGoogleErrorMessage(
-          existingResp.data,
-          'Could not read target sheet tab. Verify tab name and edit permissions.',
+          metaResp.data,
+          'Could not inspect Google Sheet tabs. Verify link and edit permissions.',
         ),
-        googleAuthExpired: existingResp.status === 401,
+        googleAuthExpired: metaResp.status === 401,
       });
       return;
     }
 
-    const existingRows = Array.isArray(existingResp.data.values)
-      ? (existingResp.data.values as string[][])
-      : [];
+    const existingTitles = new Set<string>(
+      Array.isArray(metaResp.data.sheets)
+        ? (metaResp.data.sheets as Array<{ properties?: { title?: string } }>).map((s) =>
+            String(s.properties?.title || ''),
+          )
+        : [],
+    );
 
-    // Ensure header row matches 15 expected columns
-    const headerRow = existingRows[0] || [];
-    if (
-      headerRow.length < HEADERS.length ||
-      headerRow[11] !== 'Payment' ||
-      headerRow[13] !== 'Semester' ||
-      headerRow[14] !== 'Application PDF'
-    ) {
-      const hdrRange = encodeURIComponent(`${escapeSheetTitle(tabName)}!A1:O1`);
-      const hdrPut = await googleSheetsFetch(
+    const tabsToCreate = [...recordsByTab.keys()].filter((t) => !existingTitles.has(t));
+    if (tabsToCreate.length > 0) {
+      const addResp = await googleSheetsFetch(
         googleToken,
-        `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${hdrRange}?valueInputOption=USER_ENTERED`,
-        {
-          method: 'PUT',
-          body: JSON.stringify({ values: [HEADERS] }),
-        },
-      );
-      if (!hdrPut.ok) {
-        res.status(hdrPut.status).json({
-          error: getGoogleErrorMessage(hdrPut.data, 'Failed to write header row to Google Sheet.'),
-          googleAuthExpired: hdrPut.status === 401,
-        });
-        return;
-      }
-    }
-
-    // Map existing sheet rows by "pdate|studentId"
-    const rowIndexByKey = new Map<string, number>();
-    for (let i = 1; i < existingRows.length; i++) {
-      const row = existingRows[i] || [];
-      const pdate = String(row[1] || '').trim();
-      const studentId = String(row[2] || '').trim().toUpperCase();
-      if (pdate && studentId) {
-        rowIndexByKey.set(`${pdate}|${studentId}`, i + 1);
-      }
-    }
-
-    const updates: Array<{ range: string; values: string[][] }> = [];
-    const appends: string[][] = [];
-
-    for (const rec of snapshot.records) {
-      const key = `${rec.pdate}|${rec.studentId.toUpperCase()}`;
-      const existingRowNumber = rowIndexByKey.get(key);
-      const rowValues = recordToSheetRow(rec);
-      if (existingRowNumber) {
-        updates.push({
-          range: `${escapeSheetTitle(tabName)}!A${existingRowNumber}:O${existingRowNumber}`,
-          values: [rowValues],
-        });
-      } else {
-        appends.push(rowValues);
-      }
-    }
-
-    if (updates.length > 0) {
-      const batchResp = await googleSheetsFetch(
-        googleToken,
-        `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values:batchUpdate`,
+        `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}:batchUpdate`,
         {
           method: 'POST',
           body: JSON.stringify({
-            valueInputOption: 'USER_ENTERED',
-            data: updates,
+            requests: tabsToCreate.map((title) => ({
+              addSheet: {
+                properties: {
+                  title,
+                  gridProperties: { frozenRowCount: 1 },
+                },
+              },
+            })),
           }),
         },
       );
-      if (!batchResp.ok) {
-        res.status(batchResp.status).json({
-          error: getGoogleErrorMessage(batchResp.data, 'Failed to update existing sheet rows.'),
-          googleAuthExpired: batchResp.status === 401,
+      if (!addResp.ok) {
+        res.status(addResp.status).json({
+          error: getGoogleErrorMessage(addResp.data, 'Failed to create semester worksheet tab(s).'),
+          googleAuthExpired: addResp.status === 401,
         });
         return;
       }
     }
 
-    if (appends.length > 0) {
-      const appendRange = encodeURIComponent(`${escapeSheetTitle(tabName)}!A:O`);
-      const appendResp = await googleSheetsFetch(
+    let totalAppended = 0;
+    let totalUpdated = 0;
+
+    for (const [tabName, tabRecords] of recordsByTab.entries()) {
+      const readRange = encodeURIComponent(`${escapeSheetTitle(tabName)}!A1:O`);
+      const existingResp = await googleSheetsFetch(
         googleToken,
-        `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${appendRange}:append?valueInputOption=USER_ENTERED&insertDataOption=INSERT_ROWS`,
-        {
-          method: 'POST',
-          body: JSON.stringify({ values: appends }),
-        },
+        `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${readRange}`,
       );
-      if (!appendResp.ok) {
-        res.status(appendResp.status).json({
-          error: getGoogleErrorMessage(appendResp.data, 'Failed to append new rows to Google Sheet.'),
-          googleAuthExpired: appendResp.status === 401,
+      if (!existingResp.ok) {
+        res.status(existingResp.status).json({
+          error: getGoogleErrorMessage(
+            existingResp.data,
+            `Could not read semester tab "${tabName}".`,
+          ),
+          googleAuthExpired: existingResp.status === 401,
         });
         return;
+      }
+
+      const existingRows = Array.isArray(existingResp.data.values)
+        ? (existingResp.data.values as string[][])
+        : [];
+
+      const headerRow = existingRows[0] || [];
+      if (
+        headerRow.length < HEADERS.length ||
+        headerRow[11] !== 'Payment' ||
+        headerRow[13] !== 'Semester' ||
+        headerRow[14] !== 'Application PDF'
+      ) {
+        const hdrRange = encodeURIComponent(`${escapeSheetTitle(tabName)}!A1:O1`);
+        const hdrPut = await googleSheetsFetch(
+          googleToken,
+          `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${hdrRange}?valueInputOption=USER_ENTERED`,
+          {
+            method: 'PUT',
+            body: JSON.stringify({ values: [HEADERS] }),
+          },
+        );
+        if (!hdrPut.ok) {
+          res.status(hdrPut.status).json({
+            error: getGoogleErrorMessage(
+              hdrPut.data,
+              `Failed to write headers to semester tab "${tabName}".`,
+            ),
+            googleAuthExpired: hdrPut.status === 401,
+          });
+          return;
+        }
+      }
+
+      if (tabRecords.length === 0) continue;
+
+      const rowIndexByKey = new Map<string, number>();
+      for (let i = 1; i < existingRows.length; i++) {
+        const row = existingRows[i] || [];
+        const pdate = String(row[1] || '').trim();
+        const studentId = String(row[2] || '').trim().toUpperCase();
+        if (pdate && studentId) {
+          rowIndexByKey.set(`${pdate}|${studentId}`, i + 1);
+        }
+      }
+
+      const updates: Array<{ range: string; values: string[][] }> = [];
+      const appends: string[][] = [];
+
+      for (const rec of tabRecords) {
+        const key = `${rec.pdate}|${rec.studentId.toUpperCase()}`;
+        const existingRowNumber = rowIndexByKey.get(key);
+        const rowValues = recordToSheetRow(rec);
+        if (existingRowNumber) {
+          updates.push({
+            range: `${escapeSheetTitle(tabName)}!A${existingRowNumber}:O${existingRowNumber}`,
+            values: [rowValues],
+          });
+        } else {
+          appends.push(rowValues);
+        }
+      }
+
+      if (updates.length > 0) {
+        const batchResp = await googleSheetsFetch(
+          googleToken,
+          `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values:batchUpdate`,
+          {
+            method: 'POST',
+            body: JSON.stringify({
+              valueInputOption: 'USER_ENTERED',
+              data: updates,
+            }),
+          },
+        );
+        if (!batchResp.ok) {
+          res.status(batchResp.status).json({
+            error: getGoogleErrorMessage(
+              batchResp.data,
+              `Failed to update rows in semester tab "${tabName}".`,
+            ),
+            googleAuthExpired: batchResp.status === 401,
+          });
+          return;
+        }
+        totalUpdated += updates.length;
+      }
+
+      if (appends.length > 0) {
+        const appendRange = encodeURIComponent(`${escapeSheetTitle(tabName)}!A:O`);
+        const appendResp = await googleSheetsFetch(
+          googleToken,
+          `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${appendRange}:append?valueInputOption=USER_ENTERED&insertDataOption=INSERT_ROWS`,
+          {
+            method: 'POST',
+            body: JSON.stringify({ values: appends }),
+          },
+        );
+        if (!appendResp.ok) {
+          res.status(appendResp.status).json({
+            error: getGoogleErrorMessage(
+              appendResp.data,
+              `Failed to append rows to semester tab "${tabName}".`,
+            ),
+            googleAuthExpired: appendResp.status === 401,
+          });
+          return;
+        }
+        totalAppended += appends.length;
       }
     }
 
@@ -1794,7 +1927,7 @@ async function startServer() {
         ...store.sheetSettings,
         spreadsheetId,
         spreadsheetUrl: `https://docs.google.com/spreadsheets/d/${spreadsheetId}/edit`,
-        sheetName: tabName,
+        sheetName: activeSemTab,
         lastSyncedAt: syncedAt,
       };
       writeStore(store);
@@ -1802,8 +1935,9 @@ async function startServer() {
 
     res.json({
       ok: true,
-      appended: appends.length,
-      updated: updates.length,
+      appended: totalAppended,
+      updated: totalUpdated,
+      tabsSynced: [...recordsByTab.keys()],
       lastSyncedAt: syncedAt,
     });
   });
