@@ -25,6 +25,9 @@ const DEFAULT_BACKUP_EMAIL =
   process.env.ADMIN_EMAIL?.trim() || 'deanoffice-fsit@daffodilvarsity.edu.bd';
 const DEFAULT_SHEET_ID = '1yXHqBalriycyyW6Ow3WSj-4pWKz0N72ZtbWX6BwWI0k';
 const DEFAULT_SHEET_NAME = 'Exam Permission';
+const DEFAULT_DRIVE_FOLDER_ID =
+  process.env.GOOGLE_DRIVE_FOLDER_ID?.trim() || '1KfRQZGbODa_9R2dRK03sAT_G8V3UPpe8';
+const DEFAULT_DRIVE_FOLDER_URL = `https://drive.google.com/drive/folders/${DEFAULT_DRIVE_FOLDER_ID}?usp=sharing`;
 const DEFAULT_WEBHOOK_URL =
   process.env.GOOGLE_SHEET_WEBHOOK_URL?.trim() ||
   'https://script.google.com/macros/s/AKfycbzByZxePYwlVMXwP28UyNw2GTxDTTDQmM8SxlFLnhvuHS1V7Bnu-HNzfQgA1ed0nvkh/exec';
@@ -104,11 +107,37 @@ function sanitizePdfFilename(raw: unknown): string {
   const base = path.basename(raw.replace(/\\/g, '/'));
   const cleaned = base
     .replace(/[\r\n\0-\x1f\x7f"<>:|?*]/g, '')
-    .replace(/[^a-zA-Z0-9._\- ()]/g, '_')
+    .replace(/[^a-zA-Z0-9._\- ,[\]()]/g, '_')
     .trim();
   const safeBase = cleaned || 'application.pdf';
   const withExt = safeBase.toLowerCase().endsWith('.pdf') ? safeBase : `${safeBase}.pdf`;
-  return withExt.length > 100 ? `${withExt.slice(0, 96)}.pdf` : withExt;
+  return withExt.length > 140 ? `${withExt.slice(0, 136)}.pdf` : withExt;
+}
+
+function buildApplicationPdfName(studentId: string, semesterName: string): string {
+  const safeId = String(studentId || 'student')
+    .replace(/[\r\n\0-\x1f\x7f]/g, '')
+    .replace(/[/\\:*?"<>|]/g, '-')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toUpperCase();
+  const safeSemester = String(semesterName || DEFAULT_SEMESTER_NAME)
+    .replace(/[\r\n\0-\x1f\x7f]/g, '')
+    .replace(/[/\\:*?"<>|]/g, '-')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const combined = safeSemester ? `${safeId}, ${safeSemester}.pdf` : `${safeId}.pdf`;
+  return combined.length > 140 ? `${combined.slice(0, 136)}.pdf` : combined;
+}
+
+function isValidGoogleDriveUrl(input: unknown): input is string {
+  if (typeof input !== 'string') return false;
+  try {
+    const parsed = new URL(input.trim());
+    return parsed.protocol === 'https:' && parsed.hostname === 'drive.google.com';
+  } catch {
+    return false;
+  }
 }
 
 function resolveUploadPath(fileId: string): string | null {
@@ -177,6 +206,8 @@ function defaultSheetSettings(): SheetSettings {
     webhookUrl: DEFAULT_WEBHOOK_URL,
     lastWebhookAt: null,
     lastWebhookError: null,
+    driveFolderId: DEFAULT_DRIVE_FOLDER_ID,
+    driveFolderUrl: DEFAULT_DRIVE_FOLDER_URL,
     semesterName: DEFAULT_SEMESTER_NAME,
     semesterOptions: [...SEMESTER_PRESETS],
   };
@@ -232,6 +263,14 @@ function readStore(): StoreData {
             : defaults.webhookUrl,
         lastWebhookAt: typeof s?.lastWebhookAt === 'string' ? s.lastWebhookAt : null,
         lastWebhookError: typeof s?.lastWebhookError === 'string' ? s.lastWebhookError : null,
+        driveFolderId:
+          typeof s?.driveFolderId === 'string' && /^[a-zA-Z0-9_-]{10,}$/.test(s.driveFolderId.trim())
+            ? s.driveFolderId.trim()
+            : defaults.driveFolderId,
+        driveFolderUrl:
+          typeof s?.driveFolderUrl === 'string' && isValidGoogleDriveUrl(s.driveFolderUrl)
+            ? s.driveFolderUrl.trim()
+            : defaults.driveFolderUrl,
         semesterName:
           typeof s?.semesterName === 'string' && s.semesterName.trim()
             ? s.semesterName.trim()
@@ -414,10 +453,25 @@ function isValidAppsScriptWebhookUrl(input: string): boolean {
   }
 }
 
+interface UploadedFileMeta {
+  fileUrl?: string;
+  fileId?: string;
+  fileName?: string;
+}
+
+interface WebhookCallResult {
+  ok: boolean;
+  error?: string;
+  appended?: number;
+  updated?: number;
+  uploadedFiles?: Record<string, UploadedFileMeta>;
+}
+
 async function callAppsScriptWebhook(
   webhookUrl: string,
   payload: Record<string, unknown>,
-): Promise<{ ok: boolean; error?: string; appended?: number; updated?: number }> {
+  timeoutMs = 25000,
+): Promise<WebhookCallResult> {
   if (!isValidAppsScriptWebhookUrl(webhookUrl)) {
     return {
       ok: false,
@@ -431,7 +485,7 @@ async function callAppsScriptWebhook(
       headers: { 'Content-Type': 'text/plain;charset=utf-8' },
       body: JSON.stringify(payload),
       redirect: 'follow',
-      signal: AbortSignal.timeout(25000),
+      signal: AbortSignal.timeout(timeoutMs),
     });
     const text = await resp.text();
     if (!resp.ok) {
@@ -456,11 +510,17 @@ async function callAppsScriptWebhook(
         error?: string;
         appended?: number;
         updated?: number;
+        uploadedFiles?: Record<string, UploadedFileMeta>;
       };
       if (parsed.ok === false) {
         return { ok: false, error: parsed.error || 'Apps Script rejected the backup request.' };
       }
-      return { ok: true, appended: parsed.appended, updated: parsed.updated };
+      return {
+        ok: true,
+        appended: parsed.appended,
+        updated: parsed.updated,
+        uploadedFiles: parsed.uploadedFiles,
+      };
     } catch {
       if (/accounts\.google\.com/i.test(text) || /<html/i.test(text)) {
         return {
@@ -477,50 +537,174 @@ async function callAppsScriptWebhook(
   }
 }
 
+function buildWebhookRecordPayload(
+  rec: PermissionRecord,
+  includePdfBase64: boolean,
+): Record<string, unknown> {
+  const canonicalPdfName = buildApplicationPdfName(
+    rec.studentId,
+    rec.semesterName || DEFAULT_SEMESTER_NAME,
+  );
+  const out: Record<string, unknown> = {
+    ...rec,
+    applicationFileName: rec.applicationFileId || rec.applicationFileUrl ? canonicalPdfName : rec.applicationFileName || '',
+  };
+  if (includePdfBase64 && rec.applicationFileId && !rec.applicationFileUrl) {
+    const localPath = resolveUploadPath(rec.applicationFileId);
+    if (localPath && fs.existsSync(localPath)) {
+      try {
+        const buf = fs.readFileSync(localPath);
+        if (buf.length > 0 && buf.length <= MAX_PDF_BYTES) {
+          out.applicationPdfBase64 = buf.toString('base64');
+          out.applicationPdfName = canonicalPdfName;
+        }
+      } catch {
+        // ignore read error; still sync metadata row
+      }
+    }
+  }
+  return out;
+}
+
+async function persistUploadedFiles(
+  uploadedFiles: Record<string, UploadedFileMeta> | undefined,
+): Promise<void> {
+  if (!uploadedFiles || typeof uploadedFiles !== 'object') return;
+  const entries = Object.entries(uploadedFiles);
+  if (entries.length === 0) return;
+  await withLock(() => {
+    const store = readStore();
+    let changed = false;
+    for (const [recId, meta] of entries) {
+      const rec = store.records.find((r) => r.id === recId);
+      if (!rec || !meta) continue;
+      if (meta.fileUrl && isValidGoogleDriveUrl(meta.fileUrl)) {
+        rec.applicationFileUrl = meta.fileUrl.trim();
+        changed = true;
+      }
+      if (typeof meta.fileId === 'string' && meta.fileId.trim()) {
+        rec.applicationDriveFileId = meta.fileId.trim();
+        changed = true;
+      }
+      if (typeof meta.fileName === 'string' && meta.fileName.trim()) {
+        rec.applicationFileName = sanitizePdfFilename(meta.fileName.trim());
+        changed = true;
+      }
+    }
+    if (changed) writeStore(store);
+  });
+}
+
 async function syncRecordsViaWebhook(
   records: PermissionRecord[],
   fallbackTabName?: string,
-): Promise<{ ok: boolean; error?: string; appended?: number; updated?: number }> {
+  options?: { attachMissingPdfs?: boolean },
+): Promise<WebhookCallResult> {
   const snapshot = readStore();
   const webhookUrl = snapshot.sheetSettings.webhookUrl || '';
   if (!isValidAppsScriptWebhookUrl(webhookUrl)) {
     return { ok: false, error: 'Auto-backup Web App URL is not configured.' };
   }
+  if (records.length === 0) {
+    return { ok: true, appended: 0, updated: 0 };
+  }
+  const driveFolderId = snapshot.sheetSettings.driveFolderId || DEFAULT_DRIVE_FOLDER_ID;
+  const attachPdf = options?.attachMissingPdfs !== false;
   const targetTab = sanitizeSheetTabName(
     fallbackTabName || snapshot.sheetSettings.semesterName,
     snapshot.sheetSettings.sheetName || DEFAULT_SHEET_NAME,
   );
-  const hookRes = await callAppsScriptWebhook(webhookUrl, {
-    action: 'upsert',
-    spreadsheetId: snapshot.sheetSettings.spreadsheetId || DEFAULT_SHEET_ID,
-    sheetName: targetTab,
-    semesterTabMode: true,
-    headers: HEADERS,
-    records,
-  });
-  if (hookRes.ok) {
+
+  // If multiple records need Drive PDF upload, send them one by one so payloads stay small and reliable
+  const needsPdfUpload = attachPdf
+    ? records.filter((r) => Boolean(r.applicationFileId && !r.applicationFileUrl))
+    : [];
+  const otherRecords = attachPdf
+    ? records.filter((r) => !(r.applicationFileId && !r.applicationFileUrl))
+    : records;
+
+  let totalAppended = 0;
+  let totalUpdated = 0;
+  let lastError: string | undefined;
+
+  for (const rec of needsPdfUpload) {
+    const payloadRec = buildWebhookRecordPayload(rec, true);
+    const hasPdf = typeof payloadRec.applicationPdfBase64 === 'string';
+    const hookRes = await callAppsScriptWebhook(
+      webhookUrl,
+      {
+        action: 'upsert',
+        spreadsheetId: snapshot.sheetSettings.spreadsheetId || DEFAULT_SHEET_ID,
+        driveFolderId,
+        sheetName: sanitizeSheetTabName(rec.semesterName, targetTab),
+        semesterTabMode: true,
+        headers: HEADERS,
+        records: [payloadRec],
+      },
+      hasPdf ? 45000 : 25000,
+    );
+    if (!hookRes.ok) {
+      lastError = hookRes.error || 'Auto-backup sync to Google Sheet failed.';
+      break;
+    }
+    totalAppended += hookRes.appended ?? 0;
+    totalUpdated += hookRes.updated ?? 0;
+    await persistUploadedFiles(hookRes.uploadedFiles);
     const syncedAt = formatDhakaTimestamp();
-    const syncedIds = new Set(records.map((r) => r.id));
     await withLock(() => {
       const store = readStore();
-      for (const r of store.records) {
-        if (syncedIds.has(r.id)) r.sheetSynced = true;
-      }
+      const found = store.records.find((r) => r.id === rec.id);
+      if (found) found.sheetSynced = true;
       store.sheetSettings.lastWebhookAt = syncedAt;
       store.sheetSettings.lastSyncedAt = syncedAt;
       store.sheetSettings.lastWebhookError = null;
       writeStore(store);
     });
-    return hookRes;
   }
-  const errMsg = hookRes.error || 'Auto-backup sync to Google Sheet failed.';
-  console.error('[GoogleSheet AutoBackup]', errMsg);
-  await withLock(() => {
-    const store = readStore();
-    store.sheetSettings.lastWebhookError = errMsg;
-    writeStore(store);
-  });
-  return { ok: false, error: errMsg };
+
+  if (!lastError && otherRecords.length > 0) {
+    const payloadRecords = otherRecords.map((r) => buildWebhookRecordPayload(r, false));
+    const hookRes = await callAppsScriptWebhook(webhookUrl, {
+      action: 'upsert',
+      spreadsheetId: snapshot.sheetSettings.spreadsheetId || DEFAULT_SHEET_ID,
+      driveFolderId,
+      sheetName: targetTab,
+      semesterTabMode: true,
+      headers: HEADERS,
+      records: payloadRecords,
+    });
+    if (!hookRes.ok) {
+      lastError = hookRes.error || 'Auto-backup sync to Google Sheet failed.';
+    } else {
+      totalAppended += hookRes.appended ?? 0;
+      totalUpdated += hookRes.updated ?? 0;
+      await persistUploadedFiles(hookRes.uploadedFiles);
+      const syncedAt = formatDhakaTimestamp();
+      const syncedIds = new Set(otherRecords.map((r) => r.id));
+      await withLock(() => {
+        const store = readStore();
+        for (const r of store.records) {
+          if (syncedIds.has(r.id)) r.sheetSynced = true;
+        }
+        store.sheetSettings.lastWebhookAt = syncedAt;
+        store.sheetSettings.lastSyncedAt = syncedAt;
+        store.sheetSettings.lastWebhookError = null;
+        writeStore(store);
+      });
+    }
+  }
+
+  if (lastError) {
+    console.error('[GoogleSheet AutoBackup]', lastError);
+    await withLock(() => {
+      const store = readStore();
+      store.sheetSettings.lastWebhookError = lastError || 'Auto-backup sync failed.';
+      writeStore(store);
+    });
+    return { ok: false, error: lastError, appended: totalAppended, updated: totalUpdated };
+  }
+
+  return { ok: true, appended: totalAppended, updated: totalUpdated };
 }
 
 async function googleSheetsFetch(
@@ -627,11 +811,14 @@ function recordEmail(
   return log;
 }
 
-function executeReminders(store: StoreData): { sent: number; overdue: string[] } {
+function executeReminders(
+  store: StoreData,
+): { sent: number; overdue: string[]; updatedIds: string[] } {
   const todayIso = formatDhakaIso();
   const todayMs = new Date(`${todayIso}T00:00:00Z`).getTime();
   let sent = 0;
   const overdue: string[] = [];
+  const updatedIds: string[] = [];
 
   for (const rec of store.records) {
     const pay = rec.pay || 'Due';
@@ -666,6 +853,7 @@ function executeReminders(store: StoreData): { sent: number; overdue: string[] }
 
     rec.remind = todayIso;
     rec.sheetSynced = false;
+    updatedIds.push(rec.id);
     overdue.push(`${rec.studentId} (${rec.due} BDT, due ${rec.dueDate})`);
     sent += 1;
   }
@@ -685,7 +873,7 @@ function executeReminders(store: StoreData): { sent: number; overdue: string[] }
   }
 
   store.lastAutoReminderDate = todayIso;
-  return { sent, overdue };
+  return { sent, overdue, updatedIds };
 }
 
 function csvCell(value: string): string {
@@ -709,7 +897,7 @@ function recordToSheetRow(r: PermissionRecord): string[] {
     r.pay,
     r.remind,
     r.semesterName || '',
-    r.applicationFileName || '',
+    r.applicationFileUrl || r.applicationFileName || '',
   ];
 }
 
@@ -843,7 +1031,10 @@ async function startServer() {
           ...(savedPdf
             ? {
                 applicationFileId: savedPdf.fileId,
-                applicationFileName: savedPdf.fileName,
+                applicationFileName: buildApplicationPdfName(
+                  studentId,
+                  store.sheetSettings.semesterName || DEFAULT_SEMESTER_NAME,
+                ),
                 applicationFileSize: savedPdf.fileSize,
               }
             : {}),
@@ -1103,14 +1294,19 @@ async function startServer() {
       }
 
       const snapshotAfter = readStore();
+      let finalRecord = updated;
       if (isValidAppsScriptWebhookUrl(snapshotAfter.sheetSettings.webhookUrl || '')) {
         const hookRes = await syncRecordsViaWebhook([updated], updated.semesterName);
         if (hookRes.ok) {
-          updated.sheetSynced = true;
+          finalRecord =
+            readStore().records.find((r) => r.id === updated.id) || {
+              ...updated,
+              sheetSynced: true,
+            };
         }
       }
 
-      res.json({ ok: true, record: updated, emailDelivery, googleAuthExpired });
+      res.json({ ok: true, record: finalRecord, emailDelivery, googleAuthExpired });
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Action failed.';
       res.status(404).json({ error: msg });
@@ -1119,15 +1315,17 @@ async function startServer() {
 
   app.post('/api/admin/run-reminders', requireAdmin, async (req, res) => {
     const googleToken = getGoogleToken(req);
-    const { summary, toSend, adminEmail } = await withLock(() => {
+    const { summary, toSend, updatedRecords, adminEmail } = await withLock(() => {
       const store = readStore();
       const beforeIds = new Set(store.emails.map((e) => e.id));
       const resSummary = executeReminders(store);
       const newEmails = store.emails.filter((e) => !beforeIds.has(e.id));
+      const changed = store.records.filter((r) => resSummary.updatedIds.includes(r.id));
       writeStore(store);
       return {
         summary: resSummary,
         toSend: newEmails,
+        updatedRecords: changed,
         adminEmail: store.sheetSettings.backupEmail || DEFAULT_BACKUP_EMAIL,
       };
     });
@@ -1161,7 +1359,19 @@ async function startServer() {
       }
     }
 
-    res.json({ ...summary, gmailSentCount, googleAuthExpired });
+    if (
+      updatedRecords.length > 0 &&
+      isValidAppsScriptWebhookUrl(readStore().sheetSettings.webhookUrl || '')
+    ) {
+      await syncRecordsViaWebhook(updatedRecords);
+    }
+
+    res.json({
+      sent: summary.sent,
+      overdue: summary.overdue,
+      gmailSentCount,
+      googleAuthExpired,
+    });
   });
 
   app.post('/api/admin/followup', requireAdmin, async (req, res) => {
@@ -1369,18 +1579,26 @@ async function startServer() {
         const rec = store.records.find((r) => r.id === recordId);
         if (!rec) throw new Error('Record not found.');
         rec.semesterName = rawSemester;
+        if (rec.applicationFileId || rec.applicationFileUrl) {
+          rec.applicationFileName = buildApplicationPdfName(rec.studentId, rawSemester);
+        }
         rec.sheetSynced = false;
         writeStore(store);
         return rec;
       });
       const snapshot = readStore();
+      let finalRecord = updated;
       if (isValidAppsScriptWebhookUrl(snapshot.sheetSettings.webhookUrl || '')) {
         const hookRes = await syncRecordsViaWebhook([updated], updated.semesterName);
         if (hookRes.ok) {
-          updated.sheetSynced = true;
+          finalRecord =
+            readStore().records.find((r) => r.id === updated.id) || {
+              ...updated,
+              sheetSynced: true,
+            };
         }
       }
-      res.json({ ok: true, record: updated });
+      res.json({ ok: true, record: finalRecord });
     } catch (err) {
       res.status(404).json({ error: err instanceof Error ? err.message : 'Record not found.' });
     }
@@ -1483,25 +1701,13 @@ async function startServer() {
       });
       return;
     }
-    const hookRes = await callAppsScriptWebhook(rawUrl, {
-      action: 'upsert',
-      spreadsheetId: snapshot.sheetSettings.spreadsheetId,
-      sheetName: sanitizeSheetTabName(
-        snapshot.sheetSettings.semesterName,
-        snapshot.sheetSettings.sheetName || DEFAULT_SHEET_NAME,
-      ),
-      semesterTabMode: true,
-      headers: HEADERS,
-      records: snapshot.records,
-    });
+    const hookRes = await syncRecordsViaWebhook(
+      snapshot.records,
+      snapshot.sheetSettings.semesterName || snapshot.sheetSettings.sheetName || DEFAULT_SHEET_NAME,
+      { attachMissingPdfs: true },
+    );
     if (!hookRes.ok) {
-      const errMsg = hookRes.error || 'Backup sync failed.';
-      await withLock(() => {
-        const store = readStore();
-        store.sheetSettings.lastWebhookError = errMsg;
-        writeStore(store);
-      });
-      res.status(502).json({ error: errMsg });
+      res.status(502).json({ error: hookRes.error || 'Backup sync failed.' });
       return;
     }
     const syncedAt = formatDhakaTimestamp();
@@ -1511,7 +1717,6 @@ async function startServer() {
       store.sheetSettings.lastWebhookAt = syncedAt;
       store.sheetSettings.lastSyncedAt = syncedAt;
       store.sheetSettings.lastWebhookError = null;
-      for (const r of store.records) r.sheetSynced = true;
       writeStore(store);
     });
     res.json({
@@ -2021,13 +2226,19 @@ async function startServer() {
           existing.remind = String(row[12] || '').trim();
           existing.semesterName = String(row[13] || existing.semesterName || '').trim();
           if (row[14]) {
-            existing.applicationFileName = sanitizePdfFilename(String(row[14]).trim());
+            const pdfCell = String(row[14]).trim();
+            if (isValidGoogleDriveUrl(pdfCell)) {
+              existing.applicationFileUrl = pdfCell;
+            } else {
+              existing.applicationFileName = sanitizePdfFilename(pdfCell);
+            }
           }
           existing.sheetSynced = true;
           updated += 1;
         } else {
           const nextRow =
             store.records.reduce((max, r) => (r.row > max ? r.row : max), 1) + 1;
+          const pdfCell = row[14] ? String(row[14]).trim() : '';
           store.records.push({
             id: crypto.randomUUID(),
             row: nextRow,
@@ -2045,7 +2256,11 @@ async function startServer() {
             pay: payRaw === 'Paid' ? 'Paid' : 'Due',
             remind: String(row[12] || '').trim(),
             semesterName: String(row[13] || '').trim(),
-            ...(row[14] ? { applicationFileName: sanitizePdfFilename(String(row[14]).trim()) } : {}),
+            ...(isValidGoogleDriveUrl(pdfCell)
+              ? { applicationFileUrl: pdfCell }
+              : pdfCell
+                ? { applicationFileName: sanitizePdfFilename(pdfCell) }
+                : {}),
             sheetSynced: true,
           });
           imported += 1;
@@ -2087,7 +2302,7 @@ async function startServer() {
           r.pay,
           r.remind,
           r.semesterName || '',
-          r.applicationFileName || '',
+          r.applicationFileUrl || r.applicationFileName || '',
         ]
           .map((val) => csvCell(String(val ?? '')))
           .join(','),
@@ -2106,12 +2321,21 @@ async function startServer() {
     const parts = getDhakaParts();
     const todayIso = `${parts.year}-${parts.month}-${parts.day}`;
     if (Number(parts.hour) < 9) return;
-    void withLock(() => {
-      const store = readStore();
-      if (store.lastAutoReminderDate === todayIso) return;
-      executeReminders(store);
-      writeStore(store);
-    });
+    void (async () => {
+      const updatedRecords = await withLock(() => {
+        const store = readStore();
+        if (store.lastAutoReminderDate === todayIso) return [] as PermissionRecord[];
+        const resSummary = executeReminders(store);
+        writeStore(store);
+        return store.records.filter((r) => resSummary.updatedIds.includes(r.id));
+      });
+      if (
+        updatedRecords.length > 0 &&
+        isValidAppsScriptWebhookUrl(readStore().sheetSettings.webhookUrl || '')
+      ) {
+        await syncRecordsViaWebhook(updatedRecords);
+      }
+    })();
   }, 15 * 60 * 1000);
 
   if (process.env.NODE_ENV !== 'production') {

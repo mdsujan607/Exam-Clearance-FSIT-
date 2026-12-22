@@ -13,8 +13,13 @@ import {
 import { extractSpreadsheetId } from '../lib/googleWorkspace';
 import type { SheetMetadataResponse, SheetSettings } from '../types';
 
+const DEFAULT_DRIVE_FOLDER_URL =
+  'https://drive.google.com/drive/folders/1KfRQZGbODa_9R2dRK03sAT_G8V3UPpe8?usp=sharing';
+
 const APPS_SCRIPT_BACKUP_CODE = `// Paste into Extensions → Apps Script in your FSIT Google Sheet
 // Deploy → New deployment → Web app → Execute as: Me, Who has access: Anyone
+var DEFAULT_DRIVE_FOLDER_ID = '1KfRQZGbODa_9R2dRK03sAT_G8V3UPpe8';
+
 function safeCell_(v) {
   var s = String(v == null ? '' : v);
   return /^[=+\\-@\\t\\r]/.test(s) ? "'" + s : s;
@@ -30,6 +35,22 @@ function sanitizeTabName_(raw, fallback) {
     .trim();
   if (!s) s = String(fallback || 'Exam Permission').trim() || 'Exam Permission';
   return s.length > 100 ? s.slice(0, 100).trim() : s;
+}
+
+function buildPdfFileName_(studentId, semesterName) {
+  var safeId = String(studentId || 'student')
+    .replace(/[\\r\\n\\x00-\\x1f\\x7f]/g, '')
+    .replace(/[\\/\\\\:*?"<>|]/g, '-')
+    .replace(/\\s+/g, ' ')
+    .trim()
+    .toUpperCase();
+  var safeSem = String(semesterName || '')
+    .replace(/[\\r\\n\\x00-\\x1f\\x7f]/g, '')
+    .replace(/[\\/\\\\:*?"<>|]/g, '-')
+    .replace(/\\s+/g, ' ')
+    .trim();
+  var name = safeSem ? (safeId + ', ' + safeSem + '.pdf') : (safeId + '.pdf');
+  return name.length > 140 ? name.slice(0, 136) + '.pdf' : name;
 }
 
 function ensureSheetTab_(ss, tabName, headers) {
@@ -50,13 +71,14 @@ function doGet() {
 
 function doPost(e) {
   var lock = LockService.getScriptLock();
-  lock.waitLock(20000);
+  lock.waitLock(25000);
   try {
     var payload = JSON.parse((e && e.postData && e.postData.contents) || '{}');
     var ss = SpreadsheetApp.getActiveSpreadsheet();
     if (!ss && payload.spreadsheetId) {
       ss = SpreadsheetApp.openById(payload.spreadsheetId);
     }
+    var driveFolderId = String(payload.driveFolderId || DEFAULT_DRIVE_FOLDER_ID).trim();
     var fallbackTab = sanitizeTabName_(payload.sheetName, 'Exam Permission');
     var headers = payload.headers || [
       'Timestamp','Permission Date','Student ID','Dept.','Contact Number Student',
@@ -76,7 +98,7 @@ function doPost(e) {
       if (!grouped[tabKey]) grouped[tabKey] = [];
       grouped[tabKey].push(rec);
     }
-    var appended = 0, updated = 0, tabs = [];
+    var appended = 0, updated = 0, tabs = [], uploadedFiles = {};
     var tabNames = Object.keys(grouped);
     for (var t = 0; t < tabNames.length; t++) {
       var targetTab = tabNames[t];
@@ -84,15 +106,57 @@ function doPost(e) {
       tabs.push(sh.getName());
       var lastRow = sh.getLastRow();
       var keyMap = {};
+      var existingPdfMap = {};
       if (lastRow > 1) {
-        var keys = sh.getRange(2, 2, lastRow - 1, 2).getDisplayValues();
-        for (var i = 0; i < keys.length; i++) {
-          keyMap[String(keys[i][0]).trim() + '|' + String(keys[i][1]).trim().toUpperCase()] = i + 2;
+        var existingRows = sh.getRange(2, 2, lastRow - 1, 14).getDisplayValues();
+        for (var i = 0; i < existingRows.length; i++) {
+          var rowKey = String(existingRows[i][0]).trim() + '|' + String(existingRows[i][1]).trim().toUpperCase();
+          keyMap[rowKey] = i + 2;
+          existingPdfMap[rowKey] = String(existingRows[i][13] || '').trim();
         }
       }
       var list = grouped[targetTab];
       for (var m = 0; m < list.length; m++) {
         var r = list[m];
+        var driveUrl = String(r.applicationFileUrl || '').trim();
+        var driveFileId = String(r.applicationDriveFileId || '').trim();
+        var driveFileName = r.applicationPdfName
+          ? String(r.applicationPdfName).trim()
+          : buildPdfFileName_(r.studentId, r.semesterName || targetTab);
+
+        // Upload new approved PDF into the shared Google Drive folder
+        if (r.applicationPdfBase64 && !driveUrl && driveFolderId) {
+          var folder = DriveApp.getFolderById(driveFolderId);
+          var bytes = Utilities.base64Decode(r.applicationPdfBase64);
+          var blob = Utilities.newBlob(bytes, 'application/pdf', driveFileName);
+          var file = folder.createFile(blob);
+          try {
+            file.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);
+          } catch (shareErr) {
+            // Folder/domain sharing policy still keeps the file accessible to office accounts
+          }
+          driveUrl = file.getUrl();
+          driveFileId = file.getId();
+          if (r.id) {
+            uploadedFiles[r.id] = { fileUrl: driveUrl, fileId: driveFileId, fileName: driveFileName };
+          }
+        } else if (driveFileId && driveFileName) {
+          // Keep Drive file name synced if semester or student ID changed
+          try {
+            var existingFile = DriveApp.getFileById(driveFileId);
+            if (existingFile.getName() !== driveFileName) {
+              existingFile.setName(driveFileName);
+            }
+          } catch (renameErr) {
+            // ignore rename failure
+          }
+        }
+
+        var k = String(r.pdate || '').trim() + '|' + String(r.studentId || '').trim().toUpperCase();
+        var existingCell = existingPdfMap[k] || '';
+        // Preserve existing Drive link on status updates
+        var pdfCell = driveUrl || (/^https:\\/\\/drive\\.google\\.com\\//i.test(existingCell) ? existingCell : (r.applicationFileName || existingCell || ''));
+
         var rowVals = [
           safeCell_(r.timestamp), safeCell_(r.pdate), safeCell_(String(r.studentId || '').toUpperCase()),
           safeCell_(r.dept), safeCell_(r.phone), safeCell_(r.guardian),
@@ -100,9 +164,8 @@ function doPost(e) {
           safeCell_(r.status || 'Pending'), safeCell_(r.approved || ''),
           safeCell_(r.pay || 'Due'), safeCell_(r.remind || ''),
           safeCell_(r.semesterName || ''),
-          safeCell_(r.applicationFileName || '')
+          safeCell_(pdfCell)
         ];
-        var k = String(r.pdate || '').trim() + '|' + String(r.studentId || '').trim().toUpperCase();
         var targetRow = keyMap[k];
         if (targetRow) {
           var upd = sh.getRange(targetRow, 1, 1, headers.length);
@@ -115,11 +178,12 @@ function doPost(e) {
           ins.setNumberFormat('@');
           ins.setValues([rowVals]);
           keyMap[k] = nextRow;
+          existingPdfMap[k] = pdfCell;
           appended++;
         }
       }
     }
-    return ContentService.createTextOutput(JSON.stringify({ ok: true, appended: appended, updated: updated, tabs: tabs }))
+    return ContentService.createTextOutput(JSON.stringify({ ok: true, appended: appended, updated: updated, tabs: tabs, uploadedFiles: uploadedFiles }))
       .setMimeType(ContentService.MimeType.JSON);
   } catch (err) {
     return ContentService.createTextOutput(JSON.stringify({ ok: false, error: String(err) }))
@@ -304,6 +368,22 @@ export function GoogleSheetsPanel({
                 Last backup write: {sheetSettings.lastWebhookAt}
               </p>
             )}
+            <p className="mt-1.5 text-xs text-slate-600">
+              Drive PDF backup folder:{' '}
+              <a
+                href={sheetSettings.driveFolderUrl || DEFAULT_DRIVE_FOLDER_URL}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1 font-medium text-[#1f4e79] hover:underline"
+              >
+                Open Drive Folder
+                <ExternalLink className="h-3 w-3" />
+              </a>{' '}
+              <span className="text-slate-500">
+                (files saved as <span className="font-mono-tabular">ID, Semester.pdf</span> and
+                linked in column 15)
+              </span>
+            </p>
             {sheetSettings.lastWebhookError && (
               <div
                 role="alert"
@@ -384,7 +464,9 @@ export function GoogleSheetsPanel({
                 <li>
                   4. Copy the Web App URL ending in{' '}
                   <span className="font-mono-tabular">/exec</span> and paste it above. If updating
-                  an existing script, choose <strong>Deploy → Manage deployments → Edit → New version</strong>.
+                  an existing script, choose{' '}
+                  <strong>Deploy → Manage deployments → Edit → New version → Deploy</strong> and
+                  approve Google Drive access when prompted.
                 </li>
               </ol>
               <div className="mb-2 flex justify-end">

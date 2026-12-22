@@ -33,6 +33,8 @@ export interface PermissionRecord {
   applicationFileId?: string;
   applicationFileName?: string;
   applicationFileSize?: number;
+  applicationFileUrl?: string;
+  applicationDriveFileId?: string;
   sheetSynced?: boolean;
 }
 
@@ -57,6 +59,8 @@ export interface SheetSettings {
   webhookUrl?: string;
   lastWebhookAt?: string | null;
   lastWebhookError?: string | null;
+  driveFolderId?: string;
+  driveFolderUrl?: string;
   semesterName?: string;
   semesterOptions?: string[];
 }

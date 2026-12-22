@@ -18,6 +18,7 @@ import {
   FileText,
   Pencil,
   Plus,
+  ExternalLink,
 } from 'lucide-react';
 import { GoogleSheetsPanel } from './GoogleSheetsPanel';
 import { StudentQrCodeModal } from './StudentQrCode';
@@ -1185,21 +1186,37 @@ export function AdminConsoleView({
                           {r.remind || '—'}
                         </td>
                         <td className="px-3.5 py-2.5 text-xs whitespace-nowrap">
-                          {r.applicationFileId ? (
-                            <button
-                              type="button"
-                              onClick={() => void handleDownloadPdf(r)}
-                              title={r.applicationFileName || 'Download PDF'}
-                              className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2 py-1 text-xs font-medium text-[#1f4e79] hover:bg-slate-50"
-                            >
-                              <FileText className="h-3 w-3" />
-                              PDF
-                            </button>
-                          ) : (
-                            <span className="text-slate-400">
-                              {r.applicationFileName ? r.applicationFileName : '—'}
-                            </span>
-                          )}
+                          <div className="inline-flex items-center gap-1.5">
+                            {r.applicationFileUrl &&
+                              /^https:\/\/drive\.google\.com\//i.test(r.applicationFileUrl) && (
+                                <a
+                                  href={r.applicationFileUrl}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  title={r.applicationFileName || 'Open PDF in Google Drive'}
+                                  className="inline-flex items-center gap-1 rounded border border-emerald-300 bg-emerald-50 px-2 py-1 text-xs font-medium text-emerald-800 hover:bg-emerald-100"
+                                >
+                                  <ExternalLink className="h-3 w-3" />
+                                  Drive
+                                </a>
+                              )}
+                            {r.applicationFileId && (
+                              <button
+                                type="button"
+                                onClick={() => void handleDownloadPdf(r)}
+                                title={r.applicationFileName || 'Download PDF'}
+                                className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2 py-1 text-xs font-medium text-[#1f4e79] hover:bg-slate-50"
+                              >
+                                <FileText className="h-3 w-3" />
+                                PDF
+                              </button>
+                            )}
+                            {!r.applicationFileUrl && !r.applicationFileId && (
+                              <span className="text-slate-400">
+                                {r.applicationFileName ? r.applicationFileName : '—'}
+                              </span>
+                            )}
+                          </div>
                         </td>
                         <td className="px-3.5 py-2.5 text-xs whitespace-nowrap">
                           <span
