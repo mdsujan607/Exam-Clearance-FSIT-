@@ -13,19 +13,25 @@ import {
   FileSpreadsheet,
   Copy,
   MessageSquare,
+  X,
+  QrCode,
+  FileText,
+  Pencil,
 } from 'lucide-react';
 import { GoogleSheetsPanel } from './GoogleSheetsPanel';
+import { StudentQrCodeModal } from './StudentQrCode';
 import {
   clearCachedGoogleToken,
   initGoogleAuth,
   signInWithGoogleSheets,
   signOutGoogleSheets,
 } from '../lib/googleWorkspace';
-import type {
-  AdminActionType,
-  AdminAuthStatus,
-  AdminDashboardResponse,
-  PermissionRecord,
+import {
+  SEMESTER_PRESETS,
+  type AdminActionType,
+  type AdminAuthStatus,
+  type AdminDashboardResponse,
+  type PermissionRecord,
 } from '../types';
 
 interface AdminConsoleViewProps {
@@ -33,6 +39,7 @@ interface AdminConsoleViewProps {
   onAuthenticated: (token: string) => void;
   onUnauthorized: () => void;
   onOpenStudentForm: () => void;
+  onSemesterUpdated?: (semesterName: string) => void;
 }
 
 type FilterMode = '' | 'Pending' | 'Approved' | 'overdue';
@@ -43,6 +50,7 @@ export function AdminConsoleView({
   onAuthenticated,
   onUnauthorized,
   onOpenStudentForm,
+  onSemesterUpdated,
 }: AdminConsoleViewProps) {
   const [authStatus, setAuthStatus] = useState<AdminAuthStatus | null>(null);
   const [pinInput, setPinInput] = useState('');
@@ -74,6 +82,12 @@ export function AdminConsoleView({
   const [isCheckingGoogleAuth, setIsCheckingGoogleAuth] = useState(true);
   const [isSigningInGoogle, setIsSigningInGoogle] = useState(false);
   const [googleAuthNotice, setGoogleAuthNotice] = useState<string | null>(null);
+  const [semesterDraft, setSemesterDraft] = useState('Fall Registration');
+  const [savingSemester, setSavingSemester] = useState(false);
+  const [showQrModal, setShowQrModal] = useState(false);
+  const [editingSemesterRecord, setEditingSemesterRecord] = useState<PermissionRecord | null>(null);
+  const [recordSemesterDraft, setRecordSemesterDraft] = useState('');
+  const [savingRecordSemester, setSavingRecordSemester] = useState(false);
 
   useEffect(() => {
     const unsubscribe = initGoogleAuth(
@@ -168,14 +182,59 @@ export function AdminConsoleView({
           return;
         }
         setDashboard(data);
+        if (data.semesterName) {
+          setSemesterDraft(data.semesterName);
+          onSemesterUpdated?.(data.semesterName);
+        }
       } catch {
         setStatusMessage({ text: 'Network error loading records.', tone: 'err' });
       } finally {
         setLoadingData(false);
       }
     },
-    [token, onUnauthorized],
+    [token, onUnauthorized, onSemesterUpdated],
   );
+
+  async function handleSaveSemester(nextName: string) {
+    if (!token) return;
+    const trimmed = nextName.trim();
+    if (!trimmed) {
+      setStatusMessage({ text: 'Enter a semester name before saving.', tone: 'err' });
+      return;
+    }
+    setSavingSemester(true);
+    setStatusMessage(null);
+    try {
+      const res = await fetch('/api/admin/semester-settings', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ semesterName: trimmed }),
+      });
+      if (res.status === 401) {
+        onUnauthorized();
+        return;
+      }
+      const data = (await res.json()) as { ok?: boolean; semesterName?: string; error?: string };
+      if (!res.ok || !data.ok || !data.semesterName) {
+        setStatusMessage({ text: data.error || 'Failed to update semester name.', tone: 'err' });
+        return;
+      }
+      setSemesterDraft(data.semesterName);
+      onSemesterUpdated?.(data.semesterName);
+      setStatusMessage({
+        text: `Active semester updated to "${data.semesterName}".`,
+        tone: 'ok',
+      });
+      await fetchRecords(query);
+    } catch {
+      setStatusMessage({ text: 'Network error updating semester.', tone: 'err' });
+    } finally {
+      setSavingSemester(false);
+    }
+  }
 
   useEffect(() => {
     if (!token) return;
@@ -389,6 +448,85 @@ export function AdminConsoleView({
     }
   }
 
+  async function handleDownloadPdf(record: PermissionRecord) {
+    if (!token) return;
+    setStatusMessage(null);
+    try {
+      const res = await fetch(`/api/admin/application/${encodeURIComponent(record.id)}`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (res.status === 401) {
+        onUnauthorized();
+        return;
+      }
+      if (!res.ok) {
+        const data = (await res.json().catch(() => ({}))) as { error?: string };
+        setStatusMessage({
+          text: data.error || 'Unable to download PDF application.',
+          tone: 'err',
+        });
+        return;
+      }
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = record.applicationFileName || `${record.studentId}_application.pdf`;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      URL.revokeObjectURL(url);
+    } catch {
+      setStatusMessage({ text: 'Network error downloading PDF.', tone: 'err' });
+    }
+  }
+
+  async function handleSaveRecordSemester(nextName: string) {
+    if (!token || !editingSemesterRecord) return;
+    const trimmed = nextName.trim();
+    if (!trimmed) {
+      setStatusMessage({ text: 'Enter a semester name before saving.', tone: 'err' });
+      return;
+    }
+    setSavingRecordSemester(true);
+    setStatusMessage(null);
+    try {
+      const res = await fetch('/api/admin/record-semester', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          recordId: editingSemesterRecord.id,
+          semesterName: trimmed,
+        }),
+      });
+      if (res.status === 401) {
+        onUnauthorized();
+        return;
+      }
+      const data = (await res.json()) as { ok?: boolean; error?: string };
+      if (!res.ok || !data.ok) {
+        setStatusMessage({
+          text: data.error || 'Failed to update record semester.',
+          tone: 'err',
+        });
+        return;
+      }
+      setStatusMessage({
+        text: `Updated semester for ${editingSemesterRecord.studentId} to "${trimmed}".`,
+        tone: 'ok',
+      });
+      setEditingSemesterRecord(null);
+      await fetchRecords(query);
+    } catch {
+      setStatusMessage({ text: 'Network error updating record semester.', tone: 'err' });
+    } finally {
+      setSavingRecordSemester(false);
+    }
+  }
+
   const todayIso = dashboard?.todayIso || '';
   const allRecords = useMemo(() => dashboard?.records ?? [], [dashboard]);
 
@@ -553,9 +691,9 @@ export function AdminConsoleView({
     <div className="mx-auto max-w-[1400px] px-4 py-6 sm:px-6 lg:px-8">
       <div className="mb-6 flex flex-wrap items-end justify-between gap-4 border-b border-slate-200 pb-5">
         <div>
-          <p className="text-sm font-medium text-[#1f4e79]">FSIT Exam Office</p>
+          <p className="text-sm font-medium text-[#1f4e79]">FSIT Exam Office · Admin Console</p>
           <h1 className="mt-1 text-2xl font-bold tracking-tight text-slate-900">
-            One Day Exam Permission Console
+            Exam Permission and Commitment on Outstanding Dues and Followup
           </h1>
         </div>
         <div className="flex flex-wrap items-center gap-3 text-xs text-slate-600 font-mono-tabular">
@@ -618,6 +756,57 @@ export function AdminConsoleView({
         </div>
       </div>
 
+      {/* Active Semester Name manual setup bar */}
+      <div className="mb-6 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-slate-200 bg-white px-4 py-3 sm:px-5">
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="text-xs font-semibold text-slate-800 whitespace-nowrap shrink-0">
+            Active Semester:
+          </span>
+          {SEMESTER_PRESETS.map((preset) => (
+            <button
+              key={preset}
+              type="button"
+              disabled={savingSemester}
+              onClick={() => {
+                setSemesterDraft(preset);
+                void handleSaveSemester(preset);
+              }}
+              className={`rounded border px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                (dashboard?.semesterName || semesterDraft) === preset
+                  ? 'border-[#1f4e79] bg-[#1f4e79] text-white'
+                  : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+              }`}
+            >
+              {preset}
+            </button>
+          ))}
+        </div>
+
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            void handleSaveSemester(semesterDraft);
+          }}
+          className="flex items-center gap-2"
+        >
+          <input
+            type="text"
+            aria-label="Custom semester name"
+            value={semesterDraft}
+            onChange={(e) => setSemesterDraft(e.target.value)}
+            placeholder="Custom semester name"
+            className="w-48 rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900 focus:border-[#1f4e79] focus:outline-2 focus:outline-[#1f4e79]/20"
+          />
+          <button
+            type="submit"
+            disabled={savingSemester || !semesterDraft.trim()}
+            className="rounded-md bg-[#1f4e79] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#163a5c] disabled:opacity-60 whitespace-nowrap shrink-0"
+          >
+            {savingSemester ? 'Saving…' : 'Save Semester'}
+          </button>
+        </form>
+      </div>
+
       {/* Sub-navigation + Toolbar */}
       <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
         <div className="inline-flex rounded-md border border-slate-200 bg-white p-1">
@@ -661,6 +850,14 @@ export function AdminConsoleView({
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
+            onClick={() => setShowQrModal(true)}
+            className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 whitespace-nowrap shrink-0"
+          >
+            <QrCode className="h-3.5 w-3.5 text-[#1f4e79]" />
+            Student Form QR
+          </button>
+          <button
+            type="button"
             onClick={() => {
               const url = `${window.location.origin}/`;
               void navigator.clipboard?.writeText(url).then(() => {
@@ -702,16 +899,24 @@ export function AdminConsoleView({
         </div>
       </div>
 
-      {statusMessage && (
+      {statusMessage && !(subTab === 'sheets' && statusMessage.text === googleAuthNotice) && (
         <div
           role="status"
-          className={`mb-4 rounded-md border px-4 py-2.5 text-sm ${
+          className={`mb-4 flex items-start justify-between gap-3 rounded-md border px-4 py-2.5 text-sm ${
             statusMessage.tone === 'ok'
               ? 'border-emerald-200 bg-emerald-50 text-emerald-900'
               : 'border-red-200 bg-red-50 text-red-900'
           }`}
         >
-          {statusMessage.text}
+          <span>{statusMessage.text}</span>
+          <button
+            type="button"
+            onClick={() => setStatusMessage(null)}
+            aria-label="Dismiss notice"
+            className="shrink-0 rounded p-0.5 opacity-70 transition-opacity hover:opacity-100"
+          >
+            <X className="h-4 w-4" />
+          </button>
         </div>
       )}
 
@@ -759,6 +964,7 @@ export function AdminConsoleView({
               <thead>
                 <tr className="border-b border-slate-200 bg-slate-50 text-xs font-semibold text-slate-600">
                   <th className="px-3.5 py-2.5 whitespace-nowrap">Date</th>
+                  <th className="px-3.5 py-2.5 whitespace-nowrap">Semester</th>
                   <th className="px-3.5 py-2.5 whitespace-nowrap">Student ID</th>
                   <th className="px-3.5 py-2.5 whitespace-nowrap">Dept.</th>
                   <th className="px-3.5 py-2.5 whitespace-nowrap">Student</th>
@@ -769,6 +975,7 @@ export function AdminConsoleView({
                   <th className="px-3.5 py-2.5 whitespace-nowrap">Status</th>
                   <th className="px-3.5 py-2.5 whitespace-nowrap">Payment</th>
                   <th className="px-3.5 py-2.5 whitespace-nowrap">Last Reminder</th>
+                  <th className="px-3.5 py-2.5 whitespace-nowrap">Application</th>
                   <th className="px-3.5 py-2.5 whitespace-nowrap">Sheet</th>
                   <th className="px-3.5 py-2.5 text-right whitespace-nowrap">Action</th>
                 </tr>
@@ -777,14 +984,14 @@ export function AdminConsoleView({
                 {loadingData && !dashboard ? (
                   Array.from({ length: 4 }).map((_, idx) => (
                     <tr key={idx} className="h-11">
-                      <td colSpan={13} className="px-3.5 py-2.5">
+                      <td colSpan={15} className="px-3.5 py-2.5">
                         <div className="h-4 w-full animate-pulse rounded bg-slate-100" />
                       </td>
                     </tr>
                   ))
                 ) : visibleRecords.length === 0 ? (
                   <tr>
-                    <td colSpan={13} className="px-6 py-12 text-center">
+                    <td colSpan={15} className="px-6 py-12 text-center">
                       <p className="text-sm font-medium text-slate-700">
                         {allRecords.length === 0
                           ? 'No student permission requests have been submitted yet.'
@@ -821,6 +1028,24 @@ export function AdminConsoleView({
                       >
                         <td className="px-3.5 py-2.5 text-slate-700 font-mono-tabular whitespace-nowrap">
                           {r.pdate}
+                        </td>
+                        <td className="px-3.5 py-2.5 text-xs text-slate-700 whitespace-nowrap">
+                          <div className="inline-flex items-center gap-1.5">
+                            <span>{r.semesterName || '—'}</span>
+                            <button
+                              type="button"
+                              aria-label={`Edit semester for ${r.studentId}`}
+                              onClick={() => {
+                                setEditingSemesterRecord(r);
+                                setRecordSemesterDraft(
+                                  r.semesterName || dashboard?.semesterName || 'Fall Registration',
+                                );
+                              }}
+                              className="rounded p-0.5 text-slate-400 hover:bg-slate-100 hover:text-[#1f4e79]"
+                            >
+                              <Pencil className="h-3 w-3" />
+                            </button>
+                          </div>
                         </td>
                         <td className="px-3.5 py-2.5 font-semibold text-slate-900 font-mono-tabular whitespace-nowrap">
                           {r.studentId}
@@ -875,6 +1100,23 @@ export function AdminConsoleView({
                         </td>
                         <td className="px-3.5 py-2.5 text-xs text-slate-600 font-mono-tabular whitespace-nowrap">
                           {r.remind || '—'}
+                        </td>
+                        <td className="px-3.5 py-2.5 text-xs whitespace-nowrap">
+                          {r.applicationFileId ? (
+                            <button
+                              type="button"
+                              onClick={() => void handleDownloadPdf(r)}
+                              title={r.applicationFileName || 'Download PDF'}
+                              className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2 py-1 text-xs font-medium text-[#1f4e79] hover:bg-slate-50"
+                            >
+                              <FileText className="h-3 w-3" />
+                              PDF
+                            </button>
+                          ) : (
+                            <span className="text-slate-400">
+                              {r.applicationFileName ? r.applicationFileName : '—'}
+                            </span>
+                          )}
                         </td>
                         <td className="px-3.5 py-2.5 text-xs whitespace-nowrap">
                           <span
@@ -1327,6 +1569,90 @@ export function AdminConsoleView({
                     : 'Check & Log Reminders'}
               </button>
             </div>
+          </div>
+        </div>
+      )}
+      {showQrModal && (
+        <StudentQrCodeModal
+          semesterName={dashboard?.semesterName || semesterDraft}
+          onClose={() => setShowQrModal(false)}
+        />
+      )}
+
+      {editingSemesterRecord && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="edit-semester-title"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4"
+        >
+          <div className="w-full max-w-md rounded-lg border border-slate-200 bg-white p-6 shadow-lg">
+            <h2 id="edit-semester-title" className="text-lg font-bold text-slate-900">
+              Edit Semester Name
+            </h2>
+            <p className="mt-1 text-xs text-slate-600 font-mono-tabular">
+              Student: {editingSemesterRecord.studentId} ({editingSemesterRecord.pdate})
+            </p>
+
+            <div className="mt-4 flex flex-wrap gap-2">
+              {SEMESTER_PRESETS.map((preset) => (
+                <button
+                  key={preset}
+                  type="button"
+                  onClick={() => setRecordSemesterDraft(preset)}
+                  className={`rounded border px-2.5 py-1 text-xs font-medium transition-colors ${
+                    recordSemesterDraft === preset
+                      ? 'border-[#1f4e79] bg-[#1f4e79] text-white'
+                      : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+                  }`}
+                >
+                  {preset}
+                </button>
+              ))}
+            </div>
+
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                void handleSaveRecordSemester(recordSemesterDraft);
+              }}
+              className="mt-4 space-y-4"
+            >
+              <div>
+                <label
+                  htmlFor="record-semester-input"
+                  className="block text-xs font-semibold text-slate-800"
+                >
+                  Semester Name
+                </label>
+                <input
+                  id="record-semester-input"
+                  type="text"
+                  value={recordSemesterDraft}
+                  onChange={(e) => setRecordSemesterDraft(e.target.value)}
+                  maxLength={80}
+                  className="mt-1 block w-full rounded-md border border-slate-300 px-3 py-2 text-sm text-slate-900 focus:border-[#1f4e79] focus:outline-2 focus:outline-[#1f4e79]/20"
+                />
+              </div>
+
+              <div className="flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  disabled={savingRecordSemester}
+                  onClick={() => setEditingSemesterRecord(null)}
+                  className="rounded-md border border-slate-300 bg-white px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={savingRecordSemester || !recordSemesterDraft.trim()}
+                  className="rounded-md bg-[#1f4e79] px-4 py-2 text-xs font-semibold text-white hover:bg-[#163a5c] disabled:opacity-60"
+                >
+                  {savingRecordSemester ? 'Saving…' : 'Save Semester'}
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}

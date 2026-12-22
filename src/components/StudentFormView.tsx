@@ -1,12 +1,15 @@
-import { useState, type FormEvent } from 'react';
-import { CheckCircle2, AlertCircle, ArrowRight } from 'lucide-react';
-import { DEPTS, type DeptCode } from '../types';
+import { useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
+import { CheckCircle2, AlertCircle, ArrowRight, FileUp, FileText, X } from 'lucide-react';
+import { DEPTS, SEMESTER_PRESETS, type DeptCode } from '../types';
+import { StudentQrCodeCard } from './StudentQrCode';
+
+const MAX_PDF_BYTES = 5 * 1024 * 1024;
 
 interface StudentFormViewProps {
   todayDisplay: string;
   todayIso: string;
-  remindEveryDays: number;
   backupEmail: string;
+  semesterName: string;
   onOpenAdmin: () => void;
 }
 
@@ -17,14 +20,16 @@ interface SubmittedReceipt {
   due: string;
   dueDate: string;
   email: string;
+  semesterName?: string;
+  applicationFileName?: string;
   backedUpToSheet?: boolean;
 }
 
 export function StudentFormView({
   todayDisplay,
   todayIso,
-  remindEveryDays,
   backupEmail,
+  semesterName,
   onOpenAdmin,
 }: StudentFormViewProps) {
   const [studentId, setStudentId] = useState('');
@@ -36,9 +41,73 @@ export function StudentFormView({
   const [dueDate, setDueDate] = useState('');
   const [agree, setAgree] = useState(false);
 
+  const [selectedSemester, setSelectedSemester] = useState(semesterName);
+  const [pdfFile, setPdfFile] = useState<{ name: string; size: number; base64: string } | null>(
+    null,
+  );
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
   const [receipt, setReceipt] = useState<SubmittedReceipt | null>(null);
+
+  useEffect(() => {
+    setSelectedSemester(semesterName);
+  }, [semesterName]);
+
+  const semesterOptions = useMemo(() => {
+    const items: string[] = [...SEMESTER_PRESETS];
+    if (semesterName && !items.includes(semesterName)) {
+      items.unshift(semesterName);
+    }
+    return items;
+  }, [semesterName]);
+
+  function handlePdfChange(e: ChangeEvent<HTMLInputElement>) {
+    setErrorMsg('');
+    const file = e.target.files?.[0];
+    if (!file) {
+      setPdfFile(null);
+      return;
+    }
+    const isPdf =
+      file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf');
+    if (!isPdf) {
+      setErrorMsg('Please select a PDF file (.pdf) for your Student Application.');
+      e.target.value = '';
+      setPdfFile(null);
+      return;
+    }
+    if (file.size > MAX_PDF_BYTES) {
+      setErrorMsg('Student Application PDF must be 5 MB or smaller.');
+      e.target.value = '';
+      setPdfFile(null);
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      const result = typeof reader.result === 'string' ? reader.result : '';
+      const base64 = result.includes(',') ? result.split(',')[1] || '' : result;
+      if (!base64) {
+        setErrorMsg('Could not read the selected PDF file.');
+        setPdfFile(null);
+        return;
+      }
+      setPdfFile({ name: file.name, size: file.size, base64 });
+    };
+    reader.onerror = () => {
+      setErrorMsg('Failed to read the selected PDF file.');
+      setPdfFile(null);
+    };
+    reader.readAsDataURL(file);
+  }
+
+  function clearPdf() {
+    setPdfFile(null);
+    if (fileInputRef.current) {
+      fileInputRef.current.value = '';
+    }
+  }
 
   function resetForm() {
     setStudentId('');
@@ -49,6 +118,8 @@ export function StudentFormView({
     setDue('');
     setDueDate('');
     setAgree(false);
+    setSelectedSemester(semesterName);
+    clearPdf();
     setErrorMsg('');
     setReceipt(null);
   }
@@ -97,13 +168,22 @@ export function StudentFormView({
           guardian: cleanGuardian,
           due: cleanDue,
           dueDate,
+          semesterName: selectedSemester || semesterName,
           agree,
+          ...(pdfFile
+            ? {
+                applicationPdfBase64: pdfFile.base64,
+                applicationPdfName: pdfFile.name,
+              }
+            : {}),
         }),
       });
       const data = (await res.json()) as {
         ok?: boolean;
         id?: string;
         date?: string;
+        semesterName?: string;
+        applicationFileName?: string;
         backedUpToSheet?: boolean;
         error?: string;
       };
@@ -118,6 +198,8 @@ export function StudentFormView({
         due: cleanDue,
         dueDate,
         email: cleanEmail,
+        semesterName: data.semesterName || selectedSemester || semesterName,
+        applicationFileName: data.applicationFileName || pdfFile?.name,
         backedUpToSheet: data.backedUpToSheet,
       });
     } catch {
@@ -133,11 +215,15 @@ export function StudentFormView({
         <div className="flex flex-wrap items-baseline justify-between gap-4">
           <div>
             <p className="text-sm font-medium text-[#1f4e79]">
-              Faculty of Science and Information Technology (FSIT)
+              Faculty of Science and Information Technology (FSIT) · DIU
             </p>
             <h1 className="mt-1 text-2xl font-bold tracking-tight text-slate-900 sm:text-3xl">
-              One Day Permission and Commitment for Final Exam, Summer 2026
+              Exam Permission and Commitment on Outstanding Dues and Followup
             </h1>
+            <p className="mt-2 text-sm text-slate-600">
+              Semester:{' '}
+              <span className="font-semibold text-slate-900">{semesterName}</span>
+            </p>
           </div>
           <div className="flex items-center gap-2 text-sm text-slate-600 font-mono-tabular">
             <span>Permission Date:</span>
@@ -180,6 +266,12 @@ export function StudentFormView({
                     </dd>
                   </div>
                   <div>
+                    <dt className="text-xs font-medium text-slate-500">Semester</dt>
+                    <dd className="mt-1 text-sm font-medium text-slate-900">
+                      {receipt.semesterName || semesterName}
+                    </dd>
+                  </div>
+                  <div>
                     <dt className="text-xs font-medium text-slate-500">Department</dt>
                     <dd className="mt-1 text-sm font-medium text-slate-900">
                       {receipt.dept}
@@ -199,6 +291,17 @@ export function StudentFormView({
                     </dt>
                     <dd className="mt-1 text-sm text-slate-900">{receipt.email}</dd>
                   </div>
+                  {receipt.applicationFileName && (
+                    <div className="sm:col-span-2">
+                      <dt className="text-xs font-medium text-slate-500">
+                        Student Application (PDF)
+                      </dt>
+                      <dd className="mt-1 inline-flex items-center gap-1.5 text-sm text-slate-900">
+                        <FileText className="h-4 w-4 text-[#1f4e79]" />
+                        <span>{receipt.applicationFileName}</span>
+                      </dd>
+                    </div>
+                  )}
                   <div className="sm:col-span-2">
                     <dt className="text-xs font-medium text-slate-500">
                       FSIT System Admin &amp; Office Support
@@ -278,6 +381,29 @@ export function StudentFormView({
                       ))}
                     </select>
                   </div>
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="semester-name"
+                    className="block text-sm font-semibold text-slate-800"
+                  >
+                    Semester Name <span className="text-red-700">*</span>
+                  </label>
+                  <select
+                    id="semester-name"
+                    name="semesterName"
+                    required
+                    value={selectedSemester}
+                    onChange={(e) => setSelectedSemester(e.target.value)}
+                    className="mt-1.5 block w-full rounded-md border border-slate-300 bg-white px-3 py-2.5 text-sm text-slate-900 focus:border-[#1f4e79] focus:outline-2 focus:outline-[#1f4e79]/20"
+                  >
+                    {semesterOptions.map((opt) => (
+                      <option key={opt} value={opt}>
+                        {opt}
+                      </option>
+                    ))}
+                  </select>
                 </div>
 
                 <div>
@@ -389,6 +515,54 @@ export function StudentFormView({
                   </div>
                 </div>
 
+                <div>
+                  <label
+                    htmlFor="application-pdf"
+                    className="block text-sm font-semibold text-slate-800"
+                  >
+                    Student Application (PDF){' '}
+                    <span className="text-xs font-normal text-slate-500">
+                      (optional · max 5 MB)
+                    </span>
+                  </label>
+                  <input
+                    ref={fileInputRef}
+                    id="application-pdf"
+                    name="applicationPdf"
+                    type="file"
+                    accept="application/pdf,.pdf"
+                    onChange={handlePdfChange}
+                    className="sr-only"
+                  />
+                  {pdfFile ? (
+                    <div className="mt-1.5 flex items-center justify-between gap-3 rounded-md border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-sm text-emerald-900">
+                      <div className="flex min-w-0 items-center gap-2">
+                        <FileText className="h-4 w-4 shrink-0 text-emerald-700" />
+                        <span className="truncate font-medium">{pdfFile.name}</span>
+                        <span className="shrink-0 text-xs text-emerald-700 font-mono-tabular">
+                          ({(pdfFile.size / 1024).toFixed(0)} KB)
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={clearPdf}
+                        aria-label="Remove PDF"
+                        className="shrink-0 rounded p-1 text-emerald-800 hover:bg-emerald-100"
+                      >
+                        <X className="h-4 w-4" />
+                      </button>
+                    </div>
+                  ) : (
+                    <label
+                      htmlFor="application-pdf"
+                      className="mt-1.5 flex cursor-pointer items-center justify-center gap-2 rounded-md border border-dashed border-slate-300 bg-slate-50 px-4 py-3 text-sm text-slate-700 transition-colors hover:border-[#1f4e79] hover:bg-slate-100"
+                    >
+                      <FileUp className="h-4 w-4 shrink-0 text-[#1f4e79]" />
+                      <span>Upload signed Student Application (.pdf)</span>
+                    </label>
+                  )}
+                </div>
+
                 <div className="flex items-start gap-3 pt-2">
                   <input
                     id="agree"
@@ -428,49 +602,51 @@ export function StudentFormView({
           </div>
         </div>
 
-        <aside className="lg:col-span-5">
+        <aside className="space-y-6 lg:col-span-5">
           <div className="rounded-lg border border-slate-200 bg-white p-6 sm:p-8">
             <h2 className="text-base font-bold text-slate-900">
-              How Permission &amp; Payment Tracking Works
+              Dues Application Process
             </h2>
-            <p className="mt-2 text-sm leading-relaxed text-slate-600">
-              Each student may submit one permission commitment per day. Submissions enter
-              the office queue for physical verification.
-            </p>
-
-            <ol className="mt-6 space-y-5 border-t border-slate-200 pt-5">
-              <li>
-                <p className="text-sm font-semibold text-slate-900">
-                  01. Online Commitment Submission
-                </p>
-                <p className="mt-1 text-sm leading-relaxed text-slate-600">
-                  Your request is logged as{' '}
-                  <span className="font-medium text-amber-700">Pending</span> with payment
-                  status <span className="font-medium text-red-700">Due</span>.
-                </p>
+            <ol className="mt-4 space-y-3 border-t border-slate-200 pt-4 text-sm leading-relaxed text-slate-700">
+              <li className="flex items-start gap-2.5">
+                <span className="mt-0.5 shrink-0 font-mono-tabular text-xs font-semibold text-[#1f4e79]">
+                  01.
+                </span>
+                <span>
+                  Write a student application addressed to the Registrar, routed
+                  through the Head of the Department and the Dean, FSIT.
+                </span>
               </li>
-              <li>
-                <p className="text-sm font-semibold text-slate-900">
-                  02. In-Person Verification &amp; Approval
-                </p>
-                <p className="mt-1 text-sm leading-relaxed text-slate-600">
-                  Once you confirm physically at the FSIT office, an administrator approves
-                  the request and sends an approval confirmation to your email.
-                </p>
+              <li className="flex items-start gap-2.5">
+                <span className="mt-0.5 shrink-0 font-mono-tabular text-xs font-semibold text-[#1f4e79]">
+                  02.
+                </span>
+                <span>
+                  Visit the Accounts Office to verify and collect your current
+                  dues status.
+                </span>
               </li>
-              <li>
-                <p className="text-sm font-semibold text-slate-900">
-                  03. Automated Payment Reminders
-                </p>
-                <p className="mt-1 text-sm leading-relaxed text-slate-600">
-                  If the committed due date passes while unpaid, reminder emails are sent
-                  daily at 09:00 AM Dhaka time every {remindEveryDays} days until marked
-                  Paid. Office inquiries:{' '}
-                  <span className="font-medium text-slate-800">{backupEmail}</span>.
-                </p>
+              <li className="flex items-start gap-2.5">
+                <span className="mt-0.5 shrink-0 font-mono-tabular text-xs font-semibold text-[#1f4e79]">
+                  03.
+                </span>
+                <span>
+                  Visit the Department Office to get a recommendation from
+                  departmental officials.
+                </span>
+              </li>
+              <li className="flex items-start gap-2.5">
+                <span className="mt-0.5 shrink-0 font-mono-tabular text-xs font-semibold text-[#1f4e79]">
+                  04.
+                </span>
+                <span>
+                  Finally, visit the Dean&apos;s Office (FSIT) for approval.
+                </span>
               </li>
             </ol>
           </div>
+
+          <StudentQrCodeCard semesterName={semesterName} />
         </aside>
       </div>
     </div>

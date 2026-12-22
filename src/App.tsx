@@ -21,11 +21,13 @@ export default function App() {
     todayIso: string;
     remindEveryDays: number;
     backupEmail: string;
+    semesterName: string;
   }>({
     todayDisplay: '',
     todayIso: '',
     remindEveryDays: 3,
     backupEmail: 'deanoffice-fsit@daffodilvarsity.edu.bd',
+    semesterName: 'Fall Registration',
   });
 
   useEffect(() => {
@@ -45,6 +47,7 @@ export default function App() {
             todayIso: data.todayIso || '',
             remindEveryDays: Number(data.remindEveryDays) || 3,
             backupEmail: data.backupEmail || 'deanoffice-fsit@daffodilvarsity.edu.bd',
+            semesterName: data.semesterName || 'Fall Registration',
           });
         }
       })
@@ -143,8 +146,8 @@ export default function App() {
           <StudentFormView
             todayDisplay={meta.todayDisplay}
             todayIso={meta.todayIso}
-            remindEveryDays={meta.remindEveryDays}
             backupEmail={meta.backupEmail}
+            semesterName={meta.semesterName}
             onOpenAdmin={() => navigate('admin')}
           />
         )}
@@ -154,6 +157,9 @@ export default function App() {
             onAuthenticated={(tok) => setAdminToken(tok)}
             onUnauthorized={() => setAdminToken(null)}
             onOpenStudentForm={() => navigate('student')}
+            onSemesterUpdated={(next) =>
+              setMeta((prev) => ({ ...prev, semesterName: next }))
+            }
           />
         )}
         {page === 'guide' && (
@@ -166,7 +172,7 @@ export default function App() {
 
       <footer className="border-t border-slate-200 bg-white py-4">
         <div className="mx-auto flex max-w-[1400px] flex-wrap items-center justify-between gap-2 px-4 text-xs text-slate-500 sm:px-6 lg:px-8">
-          <span>Faculty of Science and Information Technology (FSIT) · Summer 2026</span>
+          <span>@office the Dean, FSIT, DIU.</span>
           <span>
             System Admin &amp; Backup: {meta.backupEmail} · Timezone: Asia/Dhaka
           </span>

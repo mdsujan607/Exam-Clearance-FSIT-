@@ -25,6 +25,7 @@ const DEFAULT_BACKUP_EMAIL =
 const DEFAULT_SHEET_ID = '1yXHqBalriycyyW6Ow3WSj-4pWKz0N72ZtbWX6BwWI0k';
 const DEFAULT_SHEET_NAME = 'Exam Permission';
 const DEFAULT_WEBHOOK_URL = process.env.GOOGLE_SHEET_WEBHOOK_URL?.trim() || '';
+const DEFAULT_SEMESTER_NAME = process.env.SEMESTER_NAME?.trim() || 'Fall Registration';
 
 const HEADERS = [
   'Timestamp',
@@ -40,6 +41,8 @@ const HEADERS = [
   'Approved At',
   'Payment',
   'Last Reminder',
+  'Semester',
+  'Application PDF',
 ];
 
 interface StoreData {
@@ -51,9 +54,69 @@ interface StoreData {
 }
 
 const DATA_DIR = path.resolve(process.cwd(), 'data');
+const UPLOADS_DIR = path.resolve(DATA_DIR, 'uploads');
 const STORE_PATH = path.resolve(DATA_DIR, 'exam-permissions.json');
+const MAX_PDF_BYTES = 5 * 1024 * 1024;
 const SESSION_SECRET =
   process.env.SESSION_SECRET?.trim() || crypto.randomBytes(32).toString('hex');
+
+function sanitizePdfFilename(raw: unknown): string {
+  if (typeof raw !== 'string') return 'application.pdf';
+  const base = path.basename(raw.replace(/\\/g, '/'));
+  const cleaned = base
+    .replace(/[\r\n\0-\x1f\x7f"<>:|?*]/g, '')
+    .replace(/[^a-zA-Z0-9._\- ()]/g, '_')
+    .trim();
+  const safeBase = cleaned || 'application.pdf';
+  const withExt = safeBase.toLowerCase().endsWith('.pdf') ? safeBase : `${safeBase}.pdf`;
+  return withExt.length > 100 ? `${withExt.slice(0, 96)}.pdf` : withExt;
+}
+
+function resolveUploadPath(fileId: string): string | null {
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.pdf$/i.test(fileId)) {
+    return null;
+  }
+  const resolved = path.resolve(UPLOADS_DIR, fileId);
+  if (!resolved.startsWith(UPLOADS_DIR + path.sep)) {
+    return null;
+  }
+  return resolved;
+}
+
+function saveValidatedPdfBase64(
+  base64Input: string,
+  originalName: unknown,
+): { fileId: string; fileName: string; fileSize: number } {
+  const cleaned = base64Input.replace(/^data:application\/pdf;base64,/i, '').replace(/\s+/g, '');
+  if (!cleaned || !/^[A-Za-z0-9+/]+={0,2}$/.test(cleaned)) {
+    throw new Error('Uploaded file must be a valid PDF.');
+  }
+  const estimatedBytes = Math.floor((cleaned.length * 3) / 4);
+  if (estimatedBytes > MAX_PDF_BYTES + 1024) {
+    throw new Error('Student Application PDF must be 5 MB or smaller.');
+  }
+  const buffer = Buffer.from(cleaned, 'base64');
+  if (buffer.length < 5 || buffer.subarray(0, 5).toString('ascii') !== '%PDF-') {
+    throw new Error('Uploaded file is not a valid PDF document.');
+  }
+  if (buffer.length > MAX_PDF_BYTES) {
+    throw new Error('Student Application PDF must be 5 MB or smaller.');
+  }
+  if (!fs.existsSync(UPLOADS_DIR)) {
+    fs.mkdirSync(UPLOADS_DIR, { recursive: true });
+  }
+  const fileId = `${crypto.randomUUID()}.pdf`;
+  const target = resolveUploadPath(fileId);
+  if (!target) {
+    throw new Error('Unable to save uploaded PDF.');
+  }
+  fs.writeFileSync(target, buffer);
+  return {
+    fileId,
+    fileName: sanitizePdfFilename(originalName),
+    fileSize: buffer.length,
+  };
+}
 
 let lockChain: Promise<void> = Promise.resolve();
 function withLock<T>(fn: () => Promise<T> | T): Promise<T> {
@@ -74,6 +137,7 @@ function defaultSheetSettings(): SheetSettings {
     lastSyncedAt: null,
     webhookUrl: DEFAULT_WEBHOOK_URL,
     lastWebhookAt: null,
+    semesterName: DEFAULT_SEMESTER_NAME,
   };
 }
 
@@ -126,6 +190,10 @@ function readStore(): StoreData {
             ? s.webhookUrl.trim()
             : defaults.webhookUrl,
         lastWebhookAt: typeof s?.lastWebhookAt === 'string' ? s.lastWebhookAt : null,
+        semesterName:
+          typeof s?.semesterName === 'string' && s.semesterName.trim()
+            ? s.semesterName.trim()
+            : defaults.semesterName,
       },
     };
   } catch {
@@ -536,12 +604,28 @@ function recordToSheetRow(r: PermissionRecord): string[] {
     r.approved,
     r.pay,
     r.remind,
+    r.semesterName || '',
+    r.applicationFileName || '',
   ];
 }
 
 async function startServer() {
   const app = express();
-  app.use(express.json({ limit: '1mb' }));
+  const defaultJson = express.json({ limit: '1mb' });
+  const submitJson = express.json({ limit: '8mb' });
+  app.use((req, res, next) => {
+    if (req.path === '/api/submit' && req.method === 'POST') {
+      submitJson(req, res, (err) => {
+        if (err) {
+          res.status(413).json({ error: 'Uploaded PDF is too large. Maximum size is 5 MB.' });
+          return;
+        }
+        next();
+      });
+      return;
+    }
+    defaultJson(req, res, next);
+  });
 
   app.get('/api/meta', (_req, res) => {
     const store = readStore();
@@ -551,6 +635,7 @@ async function startServer() {
       depts: DEPTS,
       remindEveryDays: REMIND_EVERY_DAYS,
       backupEmail: store.sheetSettings.backupEmail,
+      semesterName: store.sheetSettings.semesterName || DEFAULT_SEMESTER_NAME,
       autoBackupActive: isValidAppsScriptWebhookUrl(store.sheetSettings.webhookUrl || ''),
     });
   });
@@ -568,6 +653,7 @@ async function startServer() {
     const due = clean(body.due);
     const dueDate = clean(body.dueDate);
     const agree = body.agree === true;
+    const requestedSemester = clean(body.semesterName).replace(/[\r\n\0-\x1f\x7f]/g, '').trim();
 
     if (!studentId || !dept || !phone || !guardian || !due || !dueDate || !email) {
       res.status(400).json({ error: 'Please fill in all fields.' });
@@ -596,6 +682,21 @@ async function startServer() {
     if (!/^\d{4}-\d{2}-\d{2}$/.test(dueDate)) {
       res.status(400).json({ error: 'Enter a valid due payment date.' });
       return;
+    }
+    if (requestedSemester.length > 80) {
+      res.status(400).json({ error: 'Semester name must be 80 characters or fewer.' });
+      return;
+    }
+
+    let savedPdf: { fileId: string; fileName: string; fileSize: number } | null = null;
+    if (typeof body.applicationPdfBase64 === 'string' && body.applicationPdfBase64.trim()) {
+      try {
+        savedPdf = saveValidatedPdfBase64(body.applicationPdfBase64, body.applicationPdfName);
+      } catch (pdfErr) {
+        const msg = pdfErr instanceof Error ? pdfErr.message : 'Invalid PDF file.';
+        res.status(400).json({ error: msg });
+        return;
+      }
     }
 
     try {
@@ -626,6 +727,15 @@ async function startServer() {
           approved: '',
           pay: 'Due',
           remind: '',
+          semesterName:
+            requestedSemester || store.sheetSettings.semesterName || DEFAULT_SEMESTER_NAME,
+          ...(savedPdf
+            ? {
+                applicationFileId: savedPdf.fileId,
+                applicationFileName: savedPdf.fileName,
+                applicationFileSize: savedPdf.fileSize,
+              }
+            : {}),
           sheetSynced: false,
         };
         store.records.push(record);
@@ -634,6 +744,8 @@ async function startServer() {
           ok: true,
           id: studentId,
           date: today,
+          semesterName: record.semesterName,
+          applicationFileName: record.applicationFileName,
           record,
           webhookUrl: store.sheetSettings.webhookUrl || '',
           sheetName: store.sheetSettings.sheetName || DEFAULT_SHEET_NAME,
@@ -668,9 +780,21 @@ async function startServer() {
         ok: true,
         id: result.id,
         date: result.date,
+        semesterName: result.semesterName,
+        applicationFileName: result.applicationFileName,
         backedUpToSheet,
       });
     } catch (err) {
+      if (savedPdf) {
+        const orphan = resolveUploadPath(savedPdf.fileId);
+        if (orphan && fs.existsSync(orphan)) {
+          try {
+            fs.unlinkSync(orphan);
+          } catch {
+            // ignore cleanup failure
+          }
+        }
+      }
       const msg = err instanceof Error ? err.message : 'Unable to save submission.';
       res.status(409).json({ error: msg });
     }
@@ -780,6 +904,7 @@ async function startServer() {
         r.approved,
         r.pay,
         r.remind,
+        r.semesterName || '',
       ]
         .join(' ')
         .toLowerCase();
@@ -791,6 +916,7 @@ async function startServer() {
       todayIso: formatDhakaIso(),
       todayDisplay: formatDhakaDate(),
       remindEveryDays: REMIND_EVERY_DAYS,
+      semesterName: store.sheetSettings.semesterName || DEFAULT_SEMESTER_NAME,
       records: out,
       emails: store.emails.slice(0, 100),
       lastAutoReminderDate: store.lastAutoReminderDate,
@@ -819,14 +945,14 @@ async function startServer() {
           rec.approved = formatDhakaTimestamp();
           createdEmail = recordEmail(store, {
             to: rec.email,
-            subject: `One Day Exam Permission APPROVED - ${rec.studentId}`,
+            subject: `Exam Permission APPROVED - ${rec.studentId}`,
             body:
               `Dear Student (${rec.studentId}),\n\n` +
-              `Your one day exam permission request dated ${rec.pdate} has been APPROVED by FSIT.\n\n` +
+              `Your Exam Permission request (${rec.semesterName || store.sheetSettings.semesterName || DEFAULT_SEMESTER_NAME}) dated ${rec.pdate} has been APPROVED by FSIT.\n\n` +
               `Due amount: ${rec.due} BDT\n` +
               `Payment commitment date: ${rec.dueDate}\n\n` +
               `Please pay the due amount by the committed date.\n\n` +
-              `Faculty of Science and Information Technology (FSIT)`,
+              `Office of the Dean, FSIT, DIU`,
             kind: 'approval',
             studentId: rec.studentId,
           });
@@ -1080,6 +1206,95 @@ async function startServer() {
     res.json({ ok: true, sheetSettings: saved });
   });
 
+  app.post('/api/admin/semester-settings', requireAdmin, async (req, res) => {
+    const raw = typeof req.body?.semesterName === 'string' ? req.body.semesterName.trim() : '';
+    if (!raw || raw.length > 80) {
+      res.status(400).json({ error: 'Enter a semester name between 1 and 80 characters.' });
+      return;
+    }
+    const saved = await withLock(() => {
+      const store = readStore();
+      store.sheetSettings = {
+        ...store.sheetSettings,
+        semesterName: raw,
+      };
+      writeStore(store);
+      return raw;
+    });
+    res.json({ ok: true, semesterName: saved });
+  });
+
+  app.post('/api/admin/record-semester', requireAdmin, async (req, res) => {
+    const recordId = typeof req.body?.recordId === 'string' ? req.body.recordId.trim() : '';
+    const rawSemester =
+      typeof req.body?.semesterName === 'string'
+        ? req.body.semesterName.replace(/[\r\n\0-\x1f\x7f]/g, '').trim()
+        : '';
+    if (!recordId || !rawSemester || rawSemester.length > 80) {
+      res.status(400).json({ error: 'Enter a semester name between 1 and 80 characters.' });
+      return;
+    }
+    try {
+      const updated = await withLock(() => {
+        const store = readStore();
+        const rec = store.records.find((r) => r.id === recordId);
+        if (!rec) throw new Error('Record not found.');
+        rec.semesterName = rawSemester;
+        rec.sheetSynced = false;
+        writeStore(store);
+        return rec;
+      });
+      const snapshot = readStore();
+      if (isValidAppsScriptWebhookUrl(snapshot.sheetSettings.webhookUrl || '')) {
+        const hookRes = await callAppsScriptWebhook(snapshot.sheetSettings.webhookUrl || '', {
+          action: 'upsert',
+          spreadsheetId: snapshot.sheetSettings.spreadsheetId,
+          sheetName: snapshot.sheetSettings.sheetName || DEFAULT_SHEET_NAME,
+          headers: HEADERS,
+          records: [updated],
+        });
+        if (hookRes.ok) {
+          const syncedAt = formatDhakaTimestamp();
+          updated.sheetSynced = true;
+          await withLock(() => {
+            const store = readStore();
+            const found = store.records.find((r) => r.id === updated.id);
+            if (found) found.sheetSynced = true;
+            store.sheetSettings.lastWebhookAt = syncedAt;
+            store.sheetSettings.lastSyncedAt = syncedAt;
+            writeStore(store);
+          });
+        }
+      }
+      res.json({ ok: true, record: updated });
+    } catch (err) {
+      res.status(404).json({ error: err instanceof Error ? err.message : 'Record not found.' });
+    }
+  });
+
+  app.get('/api/admin/application/:recordId', requireAdmin, (req, res) => {
+    const recordId = typeof req.params.recordId === 'string' ? req.params.recordId : '';
+    const store = readStore();
+    const rec = store.records.find((r) => r.id === recordId);
+    if (!rec || !rec.applicationFileId) {
+      res.status(404).json({ error: 'No PDF application is attached to this record.' });
+      return;
+    }
+    const filePath = resolveUploadPath(rec.applicationFileId);
+    if (!filePath || !fs.existsSync(filePath)) {
+      res.status(404).json({ error: 'Uploaded PDF file was not found on the server.' });
+      return;
+    }
+    const downloadName = sanitizePdfFilename(
+      rec.applicationFileName || `${rec.studentId}_application.pdf`,
+    );
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', `attachment; filename="${downloadName}"`);
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Cache-Control', 'private, no-store');
+    res.sendFile(filePath);
+  });
+
   app.post('/api/admin/webhook-settings', requireAdmin, async (req, res) => {
     const rawUrl = typeof req.body?.webhookUrl === 'string' ? req.body.webhookUrl.trim() : '';
     if (rawUrl && !isValidAppsScriptWebhookUrl(rawUrl)) {
@@ -1286,7 +1501,7 @@ async function startServer() {
         method: 'POST',
         body: JSON.stringify({
           properties: {
-            title: 'FSIT One Day Exam Permission - Summer 2026',
+            title: 'FSIT Exam Permission and Commitment on Outstanding Dues and Followup',
             timeZone: TZ,
           },
           sheets: [
@@ -1314,7 +1529,7 @@ async function startServer() {
       createResp.data.spreadsheetUrl || `https://docs.google.com/spreadsheets/d/${newId}/edit`,
     );
 
-    const headerRange = encodeURIComponent(`${escapeSheetTitle(DEFAULT_SHEET_NAME)}!A1:M1`);
+    const headerRange = encodeURIComponent(`${escapeSheetTitle(DEFAULT_SHEET_NAME)}!A1:O1`);
     await googleSheetsFetch(
       googleToken,
       `https://sheets.googleapis.com/v4/spreadsheets/${newId}/values/${headerRange}?valueInputOption=USER_ENTERED`,
@@ -1368,7 +1583,7 @@ async function startServer() {
       return;
     }
 
-    const readRange = encodeURIComponent(`${escapeSheetTitle(tabName)}!A1:M`);
+    const readRange = encodeURIComponent(`${escapeSheetTitle(tabName)}!A1:O`);
     const existingResp = await googleSheetsFetch(
       googleToken,
       `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${readRange}`,
@@ -1389,10 +1604,15 @@ async function startServer() {
       ? (existingResp.data.values as string[][])
       : [];
 
-    // Ensure header row matches 13 expected columns
+    // Ensure header row matches 15 expected columns
     const headerRow = existingRows[0] || [];
-    if (headerRow.length < HEADERS.length || headerRow[11] !== 'Payment') {
-      const hdrRange = encodeURIComponent(`${escapeSheetTitle(tabName)}!A1:M1`);
+    if (
+      headerRow.length < HEADERS.length ||
+      headerRow[11] !== 'Payment' ||
+      headerRow[13] !== 'Semester' ||
+      headerRow[14] !== 'Application PDF'
+    ) {
+      const hdrRange = encodeURIComponent(`${escapeSheetTitle(tabName)}!A1:O1`);
       const hdrPut = await googleSheetsFetch(
         googleToken,
         `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${hdrRange}?valueInputOption=USER_ENTERED`,
@@ -1430,7 +1650,7 @@ async function startServer() {
       const rowValues = recordToSheetRow(rec);
       if (existingRowNumber) {
         updates.push({
-          range: `${escapeSheetTitle(tabName)}!A${existingRowNumber}:M${existingRowNumber}`,
+          range: `${escapeSheetTitle(tabName)}!A${existingRowNumber}:O${existingRowNumber}`,
           values: [rowValues],
         });
       } else {
@@ -1460,7 +1680,7 @@ async function startServer() {
     }
 
     if (appends.length > 0) {
-      const appendRange = encodeURIComponent(`${escapeSheetTitle(tabName)}!A:M`);
+      const appendRange = encodeURIComponent(`${escapeSheetTitle(tabName)}!A:O`);
       const appendResp = await googleSheetsFetch(
         googleToken,
         `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${appendRange}:append?valueInputOption=USER_ENTERED&insertDataOption=INSERT_ROWS`,
@@ -1528,7 +1748,7 @@ async function startServer() {
       return;
     }
 
-    const readRange = encodeURIComponent(`${escapeSheetTitle(tabName)}!A2:M`);
+    const readRange = encodeURIComponent(`${escapeSheetTitle(tabName)}!A2:O`);
     const readResp = await googleSheetsFetch(
       googleToken,
       `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${readRange}`,
@@ -1578,6 +1798,10 @@ async function startServer() {
           existing.approved = String(row[10] || '').trim();
           existing.pay = payRaw === 'Paid' ? 'Paid' : 'Due';
           existing.remind = String(row[12] || '').trim();
+          existing.semesterName = String(row[13] || existing.semesterName || '').trim();
+          if (row[14]) {
+            existing.applicationFileName = sanitizePdfFilename(String(row[14]).trim());
+          }
           existing.sheetSynced = true;
           updated += 1;
         } else {
@@ -1599,6 +1823,8 @@ async function startServer() {
             approved: String(row[10] || '').trim(),
             pay: payRaw === 'Paid' ? 'Paid' : 'Due',
             remind: String(row[12] || '').trim(),
+            semesterName: String(row[13] || '').trim(),
+            ...(row[14] ? { applicationFileName: sanitizePdfFilename(String(row[14]).trim()) } : {}),
             sheetSynced: true,
           });
           imported += 1;
@@ -1639,6 +1865,8 @@ async function startServer() {
           r.approved,
           r.pay,
           r.remind,
+          r.semesterName || '',
+          r.applicationFileName || '',
         ]
           .map((val) => csvCell(String(val ?? '')))
           .join(','),

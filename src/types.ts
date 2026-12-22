@@ -2,6 +2,13 @@ export const DEPTS = ['CSE', 'SWE', 'CIS', 'MCT', 'ITM', 'RME', 'AIDE'] as const
 
 export type DeptCode = (typeof DEPTS)[number];
 
+export const SEMESTER_PRESETS = [
+  'Fall Registration',
+  'Fall Final',
+  'Spring Registration',
+  'Spring Final',
+] as const;
+
 export type PermissionStatus = 'Pending' | 'Approved';
 export type PaymentStatus = 'Due' | 'Paid';
 export type AdminActionType = 'approve' | 'unapprove' | 'paid' | 'due';
@@ -22,6 +29,10 @@ export interface PermissionRecord {
   approved: string;
   pay: PaymentStatus;
   remind: string;
+  semesterName?: string;
+  applicationFileId?: string;
+  applicationFileName?: string;
+  applicationFileSize?: number;
   sheetSynced?: boolean;
 }
 
@@ -45,6 +56,7 @@ export interface SheetSettings {
   lastSyncedAt: string | null;
   webhookUrl?: string;
   lastWebhookAt?: string | null;
+  semesterName?: string;
 }
 
 export interface SheetTabInfo {
@@ -73,6 +85,7 @@ export interface AdminDashboardResponse {
   todayIso: string;
   todayDisplay: string;
   remindEveryDays: number;
+  semesterName: string;
   records: PermissionRecord[];
   emails: EmailLogEntry[];
   lastAutoReminderDate: string | null;

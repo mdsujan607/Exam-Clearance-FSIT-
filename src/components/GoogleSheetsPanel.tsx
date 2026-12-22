@@ -32,10 +32,10 @@ function doPost(e) {
     var headers = payload.headers || [
       'Timestamp','Permission Date','Student ID','Dept.','Contact Number Student',
       'Contact Number Guardian','Due Amount','Due Payment Date','Email ID',
-      'Status','Approved At','Payment','Last Reminder'
+      'Status','Approved At','Payment','Last Reminder','Semester','Application PDF'
     ];
     var sh = ss.getSheetByName(tabName) || ss.insertSheet(tabName);
-    if (sh.getLastRow() === 0 || sh.getRange(1, 12).getValue() !== 'Payment') {
+    if (sh.getLastRow() === 0 || sh.getRange(1, 12).getValue() !== 'Payment' || sh.getRange(1, 14).getValue() !== 'Semester' || sh.getRange(1, 15).getValue() !== 'Application PDF') {
       sh.getRange(1, 1, 1, headers.length).setValues([headers]).setFontWeight('bold');
       sh.setFrozenRows(1);
     }
@@ -60,7 +60,9 @@ function doPost(e) {
         safeCell_(r.dept), safeCell_(r.phone), safeCell_(r.guardian),
         safeCell_(r.due), safeCell_(r.dueDate), safeCell_(r.email),
         safeCell_(r.status || 'Pending'), safeCell_(r.approved || ''),
-        safeCell_(r.pay || 'Due'), safeCell_(r.remind || '')
+        safeCell_(r.pay || 'Due'), safeCell_(r.remind || ''),
+        safeCell_(r.semesterName || ''),
+        safeCell_(r.applicationFileName || '')
       ];
       var k = String(r.pdate || '').trim() + '|' + String(r.studentId || '').trim().toUpperCase();
       var targetRow = keyMap[k];
@@ -857,7 +859,7 @@ export function GoogleSheetsPanel({
                 kind: 'create',
                 title: 'Create New Google Sheet',
                 description:
-                  'Create a new Google Sheet titled "FSIT One Day Exam Permission - Summer 2026" in your signed-in Google account with the 13 exam permission columns and link it as storage?',
+                  'Create a new Google Sheet titled "FSIT Exam Permission and Commitment on Outstanding Dues and Followup" in your signed-in Google account with the 15 exam permission columns (including Semester and Application PDF) and link it as storage?',
                 confirmLabel: 'Create Google Sheet',
               })
             }
