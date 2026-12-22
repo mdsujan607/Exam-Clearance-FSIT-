@@ -25,7 +25,9 @@ const DEFAULT_BACKUP_EMAIL =
   process.env.ADMIN_EMAIL?.trim() || 'deanoffice-fsit@daffodilvarsity.edu.bd';
 const DEFAULT_SHEET_ID = '1yXHqBalriycyyW6Ow3WSj-4pWKz0N72ZtbWX6BwWI0k';
 const DEFAULT_SHEET_NAME = 'Exam Permission';
-const DEFAULT_WEBHOOK_URL = process.env.GOOGLE_SHEET_WEBHOOK_URL?.trim() || '';
+const DEFAULT_WEBHOOK_URL =
+  process.env.GOOGLE_SHEET_WEBHOOK_URL?.trim() ||
+  'https://script.google.com/macros/s/AKfycbzByZxePYwlVMXwP28UyNw2GTxDTTDQmM8SxlFLnhvuHS1V7Bnu-HNzfQgA1ed0nvkh/exec';
 const DEFAULT_SEMESTER_NAME = process.env.SEMESTER_NAME?.trim() || 'Fall Registration';
 
 function cleanSemesterLabel(raw: unknown): string {
@@ -431,6 +433,19 @@ async function callAppsScriptWebhook(
     });
     const text = await resp.text();
     if (!resp.ok) {
+      if (resp.status === 401 || resp.status === 403) {
+        return {
+          ok: false,
+          error: `Google Apps Script returned HTTP ${resp.status} (access denied). Open Apps Script → Deploy → Manage deployments → Edit → set "Who has access" to "Anyone" (not "Only myself" or organization-only) → New version → Deploy.`,
+        };
+      }
+      if (resp.status === 404) {
+        return {
+          ok: false,
+          error:
+            'Google Apps Script returned HTTP 404 (not found). Re-deploy the Web App and paste the latest URL ending in /exec.',
+        };
+      }
       return { ok: false, error: `Google Apps Script returned HTTP ${resp.status}.` };
     }
     try {
@@ -449,7 +464,7 @@ async function callAppsScriptWebhook(
         return {
           ok: false,
           error:
-            'Apps Script returned a login page. Set Web App access to "Anyone" and redeploy a new version.',
+            'Apps Script returned a Google sign-in or error page. Open Apps Script → Deploy → Manage deployments → Edit → set "Who has access" to "Anyone" → New version → Deploy.',
         };
       }
       return { ok: true };

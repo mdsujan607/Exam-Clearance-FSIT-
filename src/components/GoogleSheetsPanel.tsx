@@ -42,6 +42,12 @@ function ensureSheetTab_(ss, tabName, headers) {
   return sh;
 }
 
+function doGet() {
+  return ContentService.createTextOutput(
+    JSON.stringify({ ok: true, status: 'FSIT Exam Permission backup webhook is active.' })
+  ).setMimeType(ContentService.MimeType.JSON);
+}
+
 function doPost(e) {
   var lock = LockService.getScriptLock();
   lock.waitLock(20000);
@@ -118,7 +124,7 @@ function doPost(e) {
     return ContentService.createTextOutput(JSON.stringify({ ok: false, error: String(err) }))
       .setMimeType(ContentService.MimeType.JSON);
   } finally {
-    lock.releaseLock();
+    if (lock.hasLock()) lock.releaseLock();
   }
 }`;
 
@@ -354,9 +360,15 @@ export function GoogleSheetsPanel({
                 </li>
                 <li>2. Paste the code below (keep your existing functions, or add this file) and Save.</li>
                 <li>
-                  3. Click <strong>Deploy → New deployment → Web app</strong> · Execute as: <strong>Me</strong> · Who has access: <strong>Anyone</strong> → Deploy.
+                  3. Click <strong>Deploy → New deployment → Web app</strong> · Execute as:{' '}
+                  <strong>Me</strong> · Who has access: <strong>Anyone</strong> (not &ldquo;Only
+                  myself&rdquo; or organization-only) → Deploy.
                 </li>
-                <li>4. Copy the Web App URL ending in <span className="font-mono-tabular">/exec</span> and paste it above.</li>
+                <li>
+                  4. Copy the Web App URL ending in{' '}
+                  <span className="font-mono-tabular">/exec</span> and paste it above. If updating
+                  an existing script, choose <strong>Deploy → Manage deployments → Edit → New version</strong>.
+                </li>
               </ol>
               <div className="mb-2 flex justify-end">
                 <button
