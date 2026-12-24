@@ -28,7 +28,7 @@ const DEFAULT_BACKUP_EMAIL =
 const DEFAULT_SHEET_ID = '1yXHqBalriycyyW6Ow3WSj-4pWKz0N72ZtbWX6BwWI0k';
 const DEFAULT_SHEET_NAME = 'Exam Permission';
 const DEFAULT_DRIVE_FOLDER_ID =
-  process.env.GOOGLE_DRIVE_FOLDER_ID?.trim() || '1KfRQZGbODa_9R2dRK03sAT_G8V3UPpe8';
+  process.env.GOOGLE_DRIVE_FOLDER_ID?.trim() || '1VTWIGqx2-YxE-S0YiFyNmD1KPVgdO4uJ';
 const DEFAULT_DRIVE_FOLDER_URL = `https://drive.google.com/drive/folders/${DEFAULT_DRIVE_FOLDER_ID}?usp=sharing`;
 const DEFAULT_WEBHOOK_URL =
   process.env.GOOGLE_SHEET_WEBHOOK_URL?.trim() ||
@@ -171,19 +171,31 @@ function extractDriveUrlFromCell(raw: unknown): string {
   return '';
 }
 
+function buildSheetPdfLinkLabel(studentId: string, semesterName: string): string {
+  const safeId = String(studentId || 'student')
+    .replace(/[\r\n\0-\x1f\x7f]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toUpperCase();
+  const safeSem = String(semesterName || DEFAULT_SEMESTER_NAME)
+    .replace(/[\r\n\0-\x1f\x7f]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return safeSem ? `${safeId}, ${safeSem}` : safeId;
+}
+
 function buildSheetPdfHyperlinkCell(rec: PermissionRecord): string {
-  const label =
-    rec.applicationFileName ||
-    buildApplicationPdfName(rec.studentId, rec.semesterName || DEFAULT_SEMESTER_NAME);
+  const sem = rec.semesterName || DEFAULT_SEMESTER_NAME;
+  const linkLabel = buildSheetPdfLinkLabel(rec.studentId, sem);
   if (rec.applicationFileUrl && isValidGoogleDriveUrl(rec.applicationFileUrl)) {
     const safeUrl = rec.applicationFileUrl.trim().replace(/"/g, '%22');
-    const safeLabel = String(label || 'Application PDF.pdf')
+    const safeLabel = linkLabel
       .replace(/[\r\n\0-\x1f\x7f]/g, ' ')
       .replace(/"/g, '""')
       .trim();
     return `=HYPERLINK("${safeUrl}","${safeLabel}")`;
   }
-  return label || '';
+  return rec.applicationFileName || linkLabel || '';
 }
 
 function resolveUploadPath(fileId: string): string | null {
@@ -1761,19 +1773,25 @@ async function startServer() {
         semesterOptions: nextOptions,
         webhookUrl: store.sheetSettings.webhookUrl || '',
         spreadsheetId: store.sheetSettings.spreadsheetId || DEFAULT_SHEET_ID,
+        driveFolderId: store.sheetSettings.driveFolderId || DEFAULT_DRIVE_FOLDER_ID,
       };
     });
 
     let sheetTabCreated = false;
+    let driveFolderCreated = false;
     const semesterTabName = sanitizeSheetTabName(saved.semesterName, DEFAULT_SHEET_NAME);
     if (isValidAppsScriptWebhookUrl(saved.webhookUrl)) {
       const hookRes = await callAppsScriptWebhook(saved.webhookUrl, {
         action: 'ensureTab',
         spreadsheetId: saved.spreadsheetId,
         sheetName: semesterTabName,
+        semesterName: saved.semesterName,
+        semesterOptions: saved.semesterOptions,
+        driveFolderId: saved.driveFolderId,
         headers: HEADERS,
       });
       sheetTabCreated = hookRes.ok;
+      driveFolderCreated = hookRes.ok;
     }
 
     res.json({
@@ -1782,6 +1800,7 @@ async function startServer() {
       semesterOptions: saved.semesterOptions,
       sheetTabName: semesterTabName,
       sheetTabCreated,
+      driveFolderCreated,
     });
   });
 
@@ -1934,7 +1953,7 @@ async function startServer() {
           scriptOutdated = true;
         } else {
           const getJson = (await getResp.json()) as { ok?: boolean; version?: number };
-          if (!getJson?.ok || Number(getJson.version || 0) < 2) {
+          if (!getJson?.ok || Number(getJson.version || 0) < 3) {
             scriptOutdated = true;
           }
         }
@@ -2367,11 +2386,12 @@ async function startServer() {
         const existingPdf = existingPdfByKey.get(key) || '';
         const existingDriveUrl = extractDriveUrlFromCell(existingPdf);
         if (!rec.applicationFileUrl && existingDriveUrl) {
-          const label =
-            rec.applicationFileName ||
-            buildApplicationPdfName(rec.studentId, rec.semesterName || DEFAULT_SEMESTER_NAME);
+          const linkLabel = buildSheetPdfLinkLabel(
+            rec.studentId,
+            rec.semesterName || DEFAULT_SEMESTER_NAME,
+          );
           const safeUrl = existingDriveUrl.replace(/"/g, '%22');
-          const safeLabel = String(label || 'Application PDF.pdf')
+          const safeLabel = linkLabel
             .replace(/[\r\n\0-\x1f\x7f]/g, ' ')
             .replace(/"/g, '""')
             .trim();

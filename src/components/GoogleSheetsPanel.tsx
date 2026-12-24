@@ -14,11 +14,11 @@ import { extractSpreadsheetId } from '../lib/googleWorkspace';
 import type { SheetMetadataResponse, SheetSettings } from '../types';
 
 const DEFAULT_DRIVE_FOLDER_URL =
-  'https://drive.google.com/drive/folders/1KfRQZGbODa_9R2dRK03sAT_G8V3UPpe8?usp=sharing';
+  'https://drive.google.com/drive/folders/1VTWIGqx2-YxE-S0YiFyNmD1KPVgdO4uJ?usp=sharing';
 
-const APPS_SCRIPT_BACKUP_CODE = `// Paste into Extensions → Apps Script in your FSIT Google Sheet
+const APPS_SCRIPT_BACKUP_CODE = `// Paste into Extensions → Apps Script in your "Exam Permission Tracking" Google Sheet
 // Deploy → Manage deployments → Edit → New version → Deploy (Execute as: Me, Who has access: Anyone)
-var DEFAULT_DRIVE_FOLDER_ID = '1KfRQZGbODa_9R2dRK03sAT_G8V3UPpe8';
+var DEFAULT_DRIVE_FOLDER_ID = '1VTWIGqx2-YxE-S0YiFyNmD1KPVgdO4uJ';
 
 function safeCell_(v) {
   var s = String(v == null ? '' : v);
@@ -77,6 +77,19 @@ function buildPdfHyperlinkFormula_(url, label) {
   return '=HYPERLINK("' + cleanUrl + '","' + cleanLabel + '")';
 }
 
+function buildPdfLinkLabel_(studentId, semesterName) {
+  var safeId = String(studentId || 'student')
+    .replace(/[\\r\\n\\x00-\\x1f\\x7f]/g, '')
+    .replace(/\\s+/g, ' ')
+    .trim()
+    .toUpperCase();
+  var safeSem = String(semesterName || '')
+    .replace(/[\\r\\n\\x00-\\x1f\\x7f]/g, '')
+    .replace(/\\s+/g, ' ')
+    .trim();
+  return safeSem ? (safeId + ', ' + safeSem) : safeId;
+}
+
 function buildPdfFileName_(studentId, semesterName) {
   var safeId = String(studentId || 'student')
     .replace(/[\\r\\n\\x00-\\x1f\\x7f]/g, '')
@@ -107,10 +120,11 @@ function doGet() {
   return ContentService.createTextOutput(
     JSON.stringify({
       ok: true,
-      version: 2,
+      version: 3,
+      driveFolderId: DEFAULT_DRIVE_FOLDER_ID,
       driveSubfolders: true,
       pdfHyperlink: true,
-      status: 'FSIT Exam Permission backup webhook v2 is active.'
+      status: 'FSIT Exam Permission Tracking backup webhook v3 is active.'
     })
   ).setMimeType(ContentService.MimeType.JSON);
 }
@@ -131,11 +145,6 @@ function doPost(e) {
       'Contact Number Guardian','Due Amount','Due Payment Date','Email ID',
       'Status','Approved At','Payment','Last Reminder','Semester','Application PDF'
     ];
-    if (payload.action === 'ping' || payload.action === 'ensureTab') {
-      var ensured = ensureSheetTab_(ss, fallbackTab, headers);
-      return ContentService.createTextOutput(JSON.stringify({ ok: true, version: 2, sheet: ensured.getName() }))
-        .setMimeType(ContentService.MimeType.JSON);
-    }
     var rootDriveFolder = null;
     if (driveFolderId) {
       try {
@@ -143,6 +152,31 @@ function doPost(e) {
       } catch (folderErr) {
         rootDriveFolder = null;
       }
+    }
+    if (payload.action === 'ping' || payload.action === 'ensureTab') {
+      var ensured = ensureSheetTab_(ss, fallbackTab, headers);
+      var createdFolders = [];
+      if (payload.action === 'ensureTab' && rootDriveFolder) {
+        var semNames = [];
+        if (payload.semesterName) semNames.push(String(payload.semesterName).trim());
+        if (Array.isArray(payload.semesterOptions)) {
+          for (var s = 0; s < payload.semesterOptions.length; s++) {
+            var optName = String(payload.semesterOptions[s] || '').trim();
+            if (optName && semNames.indexOf(optName) === -1) semNames.push(optName);
+          }
+        }
+        if (semNames.length === 0) semNames.push(fallbackTab);
+        for (var f = 0; f < semNames.length; f++) {
+          var sub = getOrCreateSemesterFolder_(rootDriveFolder, semNames[f]);
+          createdFolders.push(sub.getName());
+        }
+      }
+      return ContentService.createTextOutput(JSON.stringify({
+        ok: true,
+        version: 3,
+        sheet: ensured.getName(),
+        folders: createdFolders
+      })).setMimeType(ContentService.MimeType.JSON);
     }
     var records = Array.isArray(payload.records) ? payload.records : [];
     var grouped = {};
@@ -229,7 +263,7 @@ function doPost(e) {
 
         var k = String(r.pdate || '').trim() + '|' + String(r.studentId || '').trim().toUpperCase();
         var finalDriveUrl = extractDriveUrl_(driveUrl) || existingPdfUrlMap[k] || '';
-        var displayLabel = driveFileName || r.applicationFileName || existingPdfLabelMap[k] || 'Application PDF.pdf';
+        var displayLabel = buildPdfLinkLabel_(r.studentId, semLabel);
 
         var textVals = [
           safeCell_(r.timestamp), safeCell_(r.pdate), safeCell_(String(r.studentId || '').toUpperCase()),
@@ -263,7 +297,7 @@ function doPost(e) {
         }
       }
     }
-    return ContentService.createTextOutput(JSON.stringify({ ok: true, version: 2, appended: appended, updated: updated, tabs: tabs, uploadedFiles: uploadedFiles }))
+    return ContentService.createTextOutput(JSON.stringify({ ok: true, version: 3, appended: appended, updated: updated, tabs: tabs, uploadedFiles: uploadedFiles }))
       .setMimeType(ContentService.MimeType.JSON);
   } catch (err) {
     return ContentService.createTextOutput(JSON.stringify({ ok: false, error: String(err) }))
