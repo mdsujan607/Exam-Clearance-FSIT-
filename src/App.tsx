@@ -73,6 +73,21 @@ export default function App() {
     };
   }, []);
 
+  useEffect(() => {
+    let active = true;
+    fetch('/api/admin/session', { cache: 'no-store', credentials: 'same-origin' })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (active && data?.authenticated) {
+          setAdminToken((prev) => prev || 'cookie');
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, []);
+
   function navigate(nextPage: ActivePage) {
     setPage(nextPage);
     setStudentOnly(false);
@@ -147,6 +162,10 @@ export default function App() {
                   <button
                     type="button"
                     onClick={() => {
+                      void fetch('/api/admin/logout', {
+                        method: 'POST',
+                        credentials: 'same-origin',
+                      }).catch(() => undefined);
                       setAdminToken(null);
                       if (page === 'admin') navigate('admin');
                     }}

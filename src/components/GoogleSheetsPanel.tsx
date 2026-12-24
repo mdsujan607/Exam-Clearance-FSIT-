@@ -205,7 +205,7 @@ interface GoogleSheetsPanelProps {
   isCheckingGoogleAuth: boolean;
   isSigningInGoogle: boolean;
   googleAuthNotice: string | null;
-  onGoogleSignIn: () => Promise<void>;
+  onGoogleSignIn: (options?: { forceSelect?: boolean }) => Promise<void>;
   onGoogleSignOut: () => Promise<void>;
   onGoogleTokenExpired: (message: string) => void;
   onAdminUnauthorized: () => void;
@@ -895,10 +895,26 @@ export function GoogleSheetsPanel({
               </h2>
             </div>
             <p className="mt-2 text-sm leading-relaxed text-slate-600">
-              Sign in with Google (for example{' '}
-              <span className="font-medium text-slate-900">{backupEmail}</span>) to browse
-              tabs, import existing rows, and send approval/reminder emails directly through Gmail
-              without SMTP passwords.
+              {googleUser?.email ? (
+                <>
+                  Remembered Google account:{' '}
+                  <span className="font-semibold text-slate-900">{googleUser.email}</span>.
+                  Click below to reconnect Google Sheets &amp; Gmail in one click.
+                </>
+              ) : (
+                <>
+                  Sign in with Google (for example{' '}
+                  <span className="font-medium text-slate-900">{backupEmail}</span>) to browse
+                  tabs, import existing rows, and send approval/reminder emails directly through
+                  Gmail without SMTP passwords.
+                </>
+              )}
+            </p>
+            <p className="mt-2 text-xs leading-relaxed text-slate-500">
+              Your <strong>Admin Console login stays active for 30 days</strong>. Google keeps your
+              account remembered across reloads, while Google&apos;s browser Sheets/Gmail permission
+              refreshes in 1 click every ~1 hour. The Automatic Backup Webhook above runs 24/7
+              without needing Google Sign-In.
             </p>
 
             <div className="mt-4 rounded-md border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs leading-relaxed text-amber-900">
@@ -939,10 +955,10 @@ export function GoogleSheetsPanel({
               </div>
             )}
 
-            <div className="mt-6">
+            <div className="mt-6 flex flex-wrap items-center gap-3">
               <button
                 type="button"
-                onClick={() => void onGoogleSignIn()}
+                onClick={() => void onGoogleSignIn({ forceSelect: false })}
                 disabled={isSigningInGoogle}
                 className="inline-flex items-center gap-3 rounded-md border border-slate-300 bg-white px-4 py-2.5 text-sm font-medium text-slate-800 shadow-xs transition-colors hover:bg-slate-50 disabled:opacity-60"
               >
@@ -964,8 +980,25 @@ export function GoogleSheetsPanel({
                     d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"
                   />
                 </svg>
-                <span>{isSigningInGoogle ? 'Signing in…' : 'Sign in with Google'}</span>
+                <span>
+                  {isSigningInGoogle
+                    ? 'Connecting…'
+                    : googleUser?.email
+                      ? `Reconnect ${googleUser.email}`
+                      : 'Sign in with Google'}
+                </span>
               </button>
+
+              {googleUser?.email && (
+                <button
+                  type="button"
+                  onClick={() => void onGoogleSignIn({ forceSelect: true })}
+                  disabled={isSigningInGoogle}
+                  className="rounded-md border border-slate-300 bg-white px-3.5 py-2.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-60"
+                >
+                  Switch Google Account
+                </button>
+              )}
             </div>
           </div>
         </div>

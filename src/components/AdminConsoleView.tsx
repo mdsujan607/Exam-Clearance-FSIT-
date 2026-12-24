@@ -99,8 +99,8 @@ export function AdminConsoleView({
         setIsCheckingGoogleAuth(false);
         setGoogleAuthNotice(null);
       },
-      () => {
-        setGoogleUser(null);
+      (rememberedUser) => {
+        setGoogleUser(rememberedUser);
         setGoogleToken(null);
         setIsCheckingGoogleAuth(false);
       },
@@ -108,28 +108,37 @@ export function AdminConsoleView({
     return () => unsubscribe();
   }, []);
 
-  const handleGoogleSignIn = useCallback(async () => {
-    setIsSigningInGoogle(true);
-    setGoogleAuthNotice(null);
-    try {
-      const { user, accessToken } = await signInWithGoogleSheets();
-      setGoogleUser(user);
-      setGoogleToken(accessToken);
-      setStatusMessage({
-        text: `Connected Google account (${user.email || 'signed in'}) for Google Sheets & Gmail delivery.`,
-        tone: 'ok',
-      });
-    } catch (err) {
-      const msg =
-        err instanceof Error
-          ? err.message
-          : 'Google sign-in was cancelled or blocked by popup settings.';
-      setGoogleAuthNotice(msg);
-      setStatusMessage({ text: msg, tone: 'err' });
-    } finally {
-      setIsSigningInGoogle(false);
-    }
-  }, []);
+  const handleGoogleSignIn = useCallback(
+    async (options?: { forceSelect?: boolean }) => {
+      setIsSigningInGoogle(true);
+      setGoogleAuthNotice(null);
+      try {
+        const reconnectEmail = options?.forceSelect
+          ? undefined
+          : googleUser?.email || 'deanoffice-fsit@daffodilvarsity.edu.bd';
+        const { user, accessToken } = await signInWithGoogleSheets({
+          reconnectEmail,
+          forceSelect: options?.forceSelect ?? !googleUser?.email,
+        });
+        setGoogleUser(user);
+        setGoogleToken(accessToken);
+        setStatusMessage({
+          text: `Connected Google account (${user.email || 'signed in'}) for Google Sheets & Gmail delivery.`,
+          tone: 'ok',
+        });
+      } catch (err) {
+        const msg =
+          err instanceof Error
+            ? err.message
+            : 'Google sign-in was cancelled or blocked by popup settings.';
+        setGoogleAuthNotice(msg);
+        setStatusMessage({ text: msg, tone: 'err' });
+      } finally {
+        setIsSigningInGoogle(false);
+      }
+    },
+    [googleUser?.email],
+  );
 
   const handleGoogleSignOut = useCallback(async () => {
     await signOutGoogleSheets();
@@ -141,7 +150,6 @@ export function AdminConsoleView({
   const handleGoogleTokenExpired = useCallback((message: string) => {
     clearCachedGoogleToken();
     setGoogleToken(null);
-    setGoogleUser(null);
     setGoogleAuthNotice(message);
     setStatusMessage({ text: message, tone: 'err' });
   }, []);
@@ -769,7 +777,11 @@ export function AdminConsoleView({
               disabled={isSigningInGoogle}
               className="font-sans rounded border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-60 whitespace-nowrap shrink-0"
             >
-              {isSigningInGoogle ? 'Signing in…' : 'Sign in with Google'}
+              {isSigningInGoogle
+                ? 'Connecting…'
+                : googleUser?.email
+                  ? `Reconnect ${googleUser.email}`
+                  : 'Sign in with Google'}
             </button>
           ) : null}
         </div>

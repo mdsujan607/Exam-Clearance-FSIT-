@@ -19,7 +19,9 @@ const TZ = 'Asia/Dhaka';
 const REMIND_EVERY_DAYS = 3;
 const MAX_PIN_ATTEMPTS = 5;
 const LOCKOUT_MS = 10 * 60 * 1000;
-const TOKEN_TTL_MS = 8 * 60 * 60 * 1000;
+const TOKEN_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+const ADMIN_COOKIE_NAME = 'fsit_admin_session';
+const ADMIN_COOKIE_MAX_AGE_SEC = 30 * 24 * 60 * 60;
 
 const DEFAULT_BACKUP_EMAIL =
   process.env.ADMIN_EMAIL?.trim() || 'deanoffice-fsit@daffodilvarsity.edu.bd';
@@ -392,21 +394,82 @@ function signToken(): { token: string; expiresAt: number } {
   return { token: `${payload}.${sig}`, expiresAt };
 }
 
-function verifyToken(token: string): boolean {
+function parseCookieHeader(header: string | undefined, name: string): string {
+  if (!header) return '';
+  const parts = header.split(';');
+  for (const part of parts) {
+    const eq = part.indexOf('=');
+    if (eq === -1) continue;
+    const key = part.slice(0, eq).trim();
+    if (key === name) {
+      return decodeURIComponent(part.slice(eq + 1).trim());
+    }
+  }
+  return '';
+}
+
+function setAdminSessionCookie(res: Response, token: string): void {
+  const attrs = [
+    `${ADMIN_COOKIE_NAME}=${encodeURIComponent(token)}`,
+    'Path=/',
+    `Max-Age=${ADMIN_COOKIE_MAX_AGE_SEC}`,
+    'HttpOnly',
+    'Secure',
+    'SameSite=None',
+    'Partitioned',
+  ];
+  res.setHeader('Set-Cookie', attrs.join('; '));
+}
+
+function clearAdminSessionCookie(res: Response): void {
+  const attrs = [
+    `${ADMIN_COOKIE_NAME}=`,
+    'Path=/',
+    'Max-Age=0',
+    'HttpOnly',
+    'Secure',
+    'SameSite=None',
+    'Partitioned',
+  ];
+  res.setHeader('Set-Cookie', attrs.join('; '));
+}
+
+function getTokenExpiry(token: string): number | null {
   const parts = token.split('.');
-  if (parts.length !== 2) return false;
+  if (parts.length !== 2) return null;
   const [payload, sig] = parts;
   const expectedSig = crypto
     .createHmac('sha256', SESSION_SECRET)
     .update(payload)
     .digest('base64url');
-  if (!timingSafeEqualsText(sig, expectedSig)) return false;
+  if (!timingSafeEqualsText(sig, expectedSig)) return null;
   try {
     const parsed = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8')) as {
       role?: string;
       exp?: number;
     };
-    return parsed.role === 'admin' && typeof parsed.exp === 'number' && parsed.exp > Date.now();
+    if (parsed.role === 'admin' && typeof parsed.exp === 'number' && parsed.exp > Date.now()) {
+      return parsed.exp;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function verifyToken(token: string): boolean {
+  return getTokenExpiry(token) !== null;
+}
+
+function hasValidSameOrigin(req: Request): boolean {
+  if (req.headers['x-requested-with']) return true;
+  const origin = req.headers.origin;
+  if (typeof origin !== 'string' || !origin) return false;
+  try {
+    const originHost = new URL(origin).host.toLowerCase();
+    const fwdHost = String(req.headers['x-forwarded-host'] || '').split(',')[0].trim().toLowerCase();
+    const host = String(req.headers.host || '').trim().toLowerCase();
+    return Boolean((fwdHost && originHost === fwdHost) || (host && originHost === host));
   } catch {
     return false;
   }
@@ -414,11 +477,29 @@ function verifyToken(token: string): boolean {
 
 function requireAdmin(req: Request, res: Response, next: NextFunction) {
   const auth = req.headers.authorization || '';
-  const token = auth.startsWith('Bearer ') ? auth.slice(7).trim() : '';
-  if (!token || !verifyToken(token)) {
+  const bearer = auth.startsWith('Bearer ') ? auth.slice(7).trim() : '';
+  if (bearer && bearer !== 'cookie') {
+    if (verifyToken(bearer)) {
+      next();
+      return;
+    }
     res.status(401).json({ error: 'Unauthorized. Please log in with your Admin PIN.' });
     return;
   }
+
+  const cookieToken = parseCookieHeader(req.headers.cookie, ADMIN_COOKIE_NAME);
+  if (!cookieToken || !verifyToken(cookieToken)) {
+    res.status(401).json({ error: 'Unauthorized. Please log in with your Admin PIN.' });
+    return;
+  }
+
+  if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method.toUpperCase())) {
+    if (!hasValidSameOrigin(req)) {
+      res.status(403).json({ error: 'Invalid request origin.' });
+      return;
+    }
+  }
+
   next();
 }
 
@@ -903,6 +984,7 @@ function recordToSheetRow(r: PermissionRecord): string[] {
 
 async function startServer() {
   const app = express();
+  app.set('trust proxy', 1);
   const defaultJson = express.json({ limit: '1mb' });
   const submitJson = express.json({ limit: '4mb' });
   app.use((req, res, next) => {
@@ -1100,6 +1182,26 @@ async function startServer() {
     });
   });
 
+  app.get('/api/admin/session', (req, res) => {
+    const auth = req.headers.authorization || '';
+    const bearer = auth.startsWith('Bearer ') ? auth.slice(7).trim() : '';
+    const candidate =
+      bearer && bearer !== 'cookie'
+        ? bearer
+        : parseCookieHeader(req.headers.cookie, ADMIN_COOKIE_NAME);
+    const expiresAt = candidate ? getTokenExpiry(candidate) : null;
+    if (!expiresAt) {
+      res.json({ authenticated: false, expiresAt: null });
+      return;
+    }
+    res.json({ authenticated: true, expiresAt });
+  });
+
+  app.post('/api/admin/logout', (_req, res) => {
+    clearAdminSessionCookie(res);
+    res.json({ ok: true });
+  });
+
   app.post('/api/admin/setup-pin', async (req, res) => {
     const envPin = process.env.ADMIN_PIN?.trim() || '';
     if (envPin) {
@@ -1121,6 +1223,7 @@ async function startServer() {
         writeStore(store);
         return signToken();
       });
+      setAdminSessionCookie(res, session.token);
       res.json(session);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Setup failed.';
@@ -1169,7 +1272,9 @@ async function startServer() {
 
     pinFailCount = 0;
     pinLockedUntil = 0;
-    res.json(signToken());
+    const session = signToken();
+    setAdminSessionCookie(res, session.token);
+    res.json(session);
   });
 
   app.get('/api/admin/records', requireAdmin, (req, res) => {
