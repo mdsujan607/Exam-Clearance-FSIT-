@@ -17,7 +17,7 @@ const DEFAULT_DRIVE_FOLDER_URL =
   'https://drive.google.com/drive/folders/1KfRQZGbODa_9R2dRK03sAT_G8V3UPpe8?usp=sharing';
 
 const APPS_SCRIPT_BACKUP_CODE = `// Paste into Extensions → Apps Script in your FSIT Google Sheet
-// Deploy → New deployment → Web app → Execute as: Me, Who has access: Anyone
+// Deploy → Manage deployments → Edit → New version → Deploy (Execute as: Me, Who has access: Anyone)
 var DEFAULT_DRIVE_FOLDER_ID = '1KfRQZGbODa_9R2dRK03sAT_G8V3UPpe8';
 
 function safeCell_(v) {
@@ -35,6 +35,46 @@ function sanitizeTabName_(raw, fallback) {
     .trim();
   if (!s) s = String(fallback || 'Exam Permission').trim() || 'Exam Permission';
   return s.length > 100 ? s.slice(0, 100).trim() : s;
+}
+
+function sanitizeDriveFolderName_(raw, fallback) {
+  var s = String(raw || fallback || 'Exam Permission')
+    .replace(/[\\r\\n\\x00-\\x1f\\x7f]/g, '')
+    .replace(/[\\/\\\\]/g, '-')
+    .replace(/\\s+/g, ' ')
+    .trim();
+  if (!s) s = String(fallback || 'Exam Permission').trim() || 'Exam Permission';
+  return s.length > 100 ? s.slice(0, 100).trim() : s;
+}
+
+function getOrCreateSemesterFolder_(rootFolder, semesterName) {
+  var folderName = sanitizeDriveFolderName_(semesterName, 'General');
+  var existing = rootFolder.getFoldersByName(folderName);
+  while (existing.hasNext()) {
+    var candidate = existing.next();
+    if (!candidate.isTrashed()) return candidate;
+  }
+  return rootFolder.createFolder(folderName);
+}
+
+function extractDriveUrl_(rawCell) {
+  var s = String(rawCell || '').trim();
+  if (!s) return '';
+  if (/^https:\\/\\/drive\\.google\\.com\\//i.test(s)) return s;
+  var m = s.match(/^=HYPERLINK\\(\\s*"([^"]+)"/i);
+  if (m && m[1] && /^https:\\/\\/drive\\.google\\.com\\//i.test(m[1])) {
+    return m[1].trim();
+  }
+  return '';
+}
+
+function buildPdfHyperlinkFormula_(url, label) {
+  var cleanUrl = String(url || '').trim().replace(/"/g, '%22');
+  var cleanLabel = String(label || 'Application PDF.pdf')
+    .replace(/[\\r\\n\\x00-\\x1f\\x7f]/g, ' ')
+    .replace(/"/g, '""')
+    .trim();
+  return '=HYPERLINK("' + cleanUrl + '","' + cleanLabel + '")';
 }
 
 function buildPdfFileName_(studentId, semesterName) {
@@ -65,7 +105,13 @@ function ensureSheetTab_(ss, tabName, headers) {
 
 function doGet() {
   return ContentService.createTextOutput(
-    JSON.stringify({ ok: true, status: 'FSIT Exam Permission backup webhook is active.' })
+    JSON.stringify({
+      ok: true,
+      version: 2,
+      driveSubfolders: true,
+      pdfHyperlink: true,
+      status: 'FSIT Exam Permission backup webhook v2 is active.'
+    })
   ).setMimeType(ContentService.MimeType.JSON);
 }
 
@@ -87,8 +133,16 @@ function doPost(e) {
     ];
     if (payload.action === 'ping' || payload.action === 'ensureTab') {
       var ensured = ensureSheetTab_(ss, fallbackTab, headers);
-      return ContentService.createTextOutput(JSON.stringify({ ok: true, sheet: ensured.getName() }))
+      return ContentService.createTextOutput(JSON.stringify({ ok: true, version: 2, sheet: ensured.getName() }))
         .setMimeType(ContentService.MimeType.JSON);
+    }
+    var rootDriveFolder = null;
+    if (driveFolderId) {
+      try {
+        rootDriveFolder = DriveApp.getFolderById(driveFolderId);
+      } catch (folderErr) {
+        rootDriveFolder = null;
+      }
     }
     var records = Array.isArray(payload.records) ? payload.records : [];
     var grouped = {};
@@ -106,30 +160,37 @@ function doPost(e) {
       tabs.push(sh.getName());
       var lastRow = sh.getLastRow();
       var keyMap = {};
-      var existingPdfMap = {};
+      var existingPdfUrlMap = {};
+      var existingPdfLabelMap = {};
       if (lastRow > 1) {
         var existingRows = sh.getRange(2, 2, lastRow - 1, 14).getDisplayValues();
+        var existingPdfFormulas = sh.getRange(2, 15, lastRow - 1, 1).getFormulas();
         for (var i = 0; i < existingRows.length; i++) {
           var rowKey = String(existingRows[i][0]).trim() + '|' + String(existingRows[i][1]).trim().toUpperCase();
           keyMap[rowKey] = i + 2;
-          existingPdfMap[rowKey] = String(existingRows[i][13] || '').trim();
+          var displayVal = String(existingRows[i][13] || '').trim();
+          var formulaVal = String((existingPdfFormulas[i] && existingPdfFormulas[i][0]) || '').trim();
+          var foundUrl = extractDriveUrl_(formulaVal) || extractDriveUrl_(displayVal);
+          if (foundUrl) existingPdfUrlMap[rowKey] = foundUrl;
+          if (displayVal) existingPdfLabelMap[rowKey] = displayVal;
         }
       }
       var list = grouped[targetTab];
       for (var m = 0; m < list.length; m++) {
         var r = list[m];
+        var semLabel = String(r.semesterName || targetTab).trim();
         var driveUrl = String(r.applicationFileUrl || '').trim();
         var driveFileId = String(r.applicationDriveFileId || '').trim();
         var driveFileName = r.applicationPdfName
           ? String(r.applicationPdfName).trim()
-          : buildPdfFileName_(r.studentId, r.semesterName || targetTab);
+          : buildPdfFileName_(r.studentId, semLabel);
 
-        // Upload new approved PDF into the shared Google Drive folder
-        if (r.applicationPdfBase64 && !driveUrl && driveFolderId) {
-          var folder = DriveApp.getFolderById(driveFolderId);
+        // Save new approved PDF inside its Semester subfolder in Google Drive
+        if (r.applicationPdfBase64 && !driveUrl && rootDriveFolder) {
+          var semFolder = getOrCreateSemesterFolder_(rootDriveFolder, semLabel);
           var bytes = Utilities.base64Decode(r.applicationPdfBase64);
           var blob = Utilities.newBlob(bytes, 'application/pdf', driveFileName);
-          var file = folder.createFile(blob);
+          var file = semFolder.createFile(blob);
           try {
             file.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);
           } catch (shareErr) {
@@ -141,49 +202,68 @@ function doPost(e) {
             uploadedFiles[r.id] = { fileUrl: driveUrl, fileId: driveFileId, fileName: driveFileName };
           }
         } else if (driveFileId && driveFileName) {
-          // Keep Drive file name synced if semester or student ID changed
+          // Keep Drive file name & semester subfolder synced if admin edits semester
           try {
             var existingFile = DriveApp.getFileById(driveFileId);
             if (existingFile.getName() !== driveFileName) {
               existingFile.setName(driveFileName);
             }
-          } catch (renameErr) {
-            // ignore rename failure
+            if (rootDriveFolder) {
+              var desiredFolder = getOrCreateSemesterFolder_(rootDriveFolder, semLabel);
+              var parents = existingFile.getParents();
+              var inDesired = false;
+              while (parents.hasNext()) {
+                if (parents.next().getId() === desiredFolder.getId()) {
+                  inDesired = true;
+                  break;
+                }
+              }
+              if (!inDesired) {
+                existingFile.moveTo(desiredFolder);
+              }
+            }
+          } catch (syncFileErr) {
+            // ignore rename/move failure
           }
         }
 
         var k = String(r.pdate || '').trim() + '|' + String(r.studentId || '').trim().toUpperCase();
-        var existingCell = existingPdfMap[k] || '';
-        // Preserve existing Drive link on status updates
-        var pdfCell = driveUrl || (/^https:\\/\\/drive\\.google\\.com\\//i.test(existingCell) ? existingCell : (r.applicationFileName || existingCell || ''));
+        var finalDriveUrl = extractDriveUrl_(driveUrl) || existingPdfUrlMap[k] || '';
+        var displayLabel = driveFileName || r.applicationFileName || existingPdfLabelMap[k] || 'Application PDF.pdf';
 
-        var rowVals = [
+        var textVals = [
           safeCell_(r.timestamp), safeCell_(r.pdate), safeCell_(String(r.studentId || '').toUpperCase()),
           safeCell_(r.dept), safeCell_(r.phone), safeCell_(r.guardian),
           safeCell_(r.due), safeCell_(r.dueDate), safeCell_(r.email),
           safeCell_(r.status || 'Pending'), safeCell_(r.approved || ''),
           safeCell_(r.pay || 'Due'), safeCell_(r.remind || ''),
-          safeCell_(r.semesterName || ''),
-          safeCell_(pdfCell)
+          safeCell_(r.semesterName || '')
         ];
         var targetRow = keyMap[k];
-        if (targetRow) {
-          var upd = sh.getRange(targetRow, 1, 1, headers.length);
-          upd.setNumberFormat('@');
-          upd.setValues([rowVals]);
-          updated++;
-        } else {
-          var nextRow = sh.getLastRow() + 1;
-          var ins = sh.getRange(nextRow, 1, 1, headers.length);
-          ins.setNumberFormat('@');
-          ins.setValues([rowVals]);
-          keyMap[k] = nextRow;
-          existingPdfMap[k] = pdfCell;
+        if (!targetRow) {
+          targetRow = sh.getLastRow() + 1;
+          keyMap[k] = targetRow;
           appended++;
+        } else {
+          updated++;
+        }
+        var textRange = sh.getRange(targetRow, 1, 1, textVals.length);
+        textRange.setNumberFormat('@');
+        textRange.setValues([textVals]);
+
+        var pdfRange = sh.getRange(targetRow, 15, 1, 1);
+        if (finalDriveUrl) {
+          pdfRange.setNumberFormat('General');
+          pdfRange.setFormula(buildPdfHyperlinkFormula_(finalDriveUrl, displayLabel));
+          existingPdfUrlMap[k] = finalDriveUrl;
+          existingPdfLabelMap[k] = displayLabel;
+        } else {
+          pdfRange.setNumberFormat('@');
+          pdfRange.setValue(safeCell_(r.applicationFileName || existingPdfLabelMap[k] || ''));
         }
       }
     }
-    return ContentService.createTextOutput(JSON.stringify({ ok: true, appended: appended, updated: updated, tabs: tabs, uploadedFiles: uploadedFiles }))
+    return ContentService.createTextOutput(JSON.stringify({ ok: true, version: 2, appended: appended, updated: updated, tabs: tabs, uploadedFiles: uploadedFiles }))
       .setMimeType(ContentService.MimeType.JSON);
   } catch (err) {
     return ContentService.createTextOutput(JSON.stringify({ ok: false, error: String(err) }))
@@ -243,6 +323,9 @@ export function GoogleSheetsPanel({
   const [spreadsheetUrl, setSpreadsheetUrl] = useState(sheetSettings.spreadsheetUrl);
   const [selectedTab, setSelectedTab] = useState(sheetSettings.sheetName);
   const [webhookUrl, setWebhookUrl] = useState(sheetSettings.webhookUrl || '');
+  const [driveFolderUrl, setDriveFolderUrl] = useState(
+    sheetSettings.driveFolderUrl || DEFAULT_DRIVE_FOLDER_URL,
+  );
   const [webhookBusy, setWebhookBusy] = useState(false);
   const [webhookMsg, setWebhookMsg] = useState<{ text: string; tone: 'ok' | 'err' | 'warn' } | null>(
     null,
@@ -264,6 +347,7 @@ export function GoogleSheetsPanel({
     setSpreadsheetUrl(sheetSettings.spreadsheetUrl);
     setSelectedTab(sheetSettings.sheetName);
     setWebhookUrl(sheetSettings.webhookUrl || '');
+    setDriveFolderUrl(sheetSettings.driveFolderUrl || DEFAULT_DRIVE_FOLDER_URL);
   }, [sheetSettings]);
 
   async function handleWebhookAction(mode: 'save' | 'test' | 'sync') {
@@ -282,7 +366,7 @@ export function GoogleSheetsPanel({
           'Content-Type': 'application/json',
           Authorization: `Bearer ${adminToken}`,
         },
-        body: JSON.stringify({ webhookUrl }),
+        body: JSON.stringify({ webhookUrl, driveFolderUrl }),
       });
       if (res.status === 401) {
         onAdminUnauthorized();
@@ -303,21 +387,21 @@ export function GoogleSheetsPanel({
       if (mode === 'save') {
         setWebhookMsg({
           text: webhookUrl.trim()
-            ? 'Auto-backup Web App URL saved. Every new student form submission will now write directly to your Google Sheet.'
-            : 'Auto-backup Web App URL cleared.',
+            ? 'Auto-backup URL and fixed Google Drive folder link saved. Student PDFs will be saved by semester subfolder and linked as clickable hyperlinks in column 15.'
+            : 'Auto-backup Web App URL cleared. Fixed Google Drive folder link saved.',
           tone: 'ok',
         });
       } else if (mode === 'test') {
         if (data.scriptOutdated) {
           setScriptOutdated(true);
           setWebhookMsg({
-            text: 'Sheet connection works, but your deployed Apps Script is an older version without Google Drive PDF upload. Click "Show Setup Script", paste the updated code, and deploy a New version to store submitted PDFs in Google Drive.',
+            text: 'Sheet connection works, but your deployed Apps Script is an older version without semester-wise Drive subfolders and clickable PDF hyperlinks. Click "Show Setup Script", paste the latest code, and deploy a New version.',
             tone: 'warn',
           });
         } else {
           setScriptOutdated(false);
           setWebhookMsg({
-            text: 'Connection verified. Your Google Sheet and Drive PDF backup webhook are up to date.',
+            text: 'Connection verified (v2). Semester-wise Drive PDF backup and clickable Google Sheet PDF hyperlinks are active.',
             tone: 'ok',
           });
         }
@@ -456,22 +540,39 @@ export function GoogleSheetsPanel({
                 Last backup write: {sheetSettings.lastWebhookAt}
               </p>
             )}
-            <p className="mt-1.5 text-xs text-slate-600">
-              Drive PDF backup folder:{' '}
-              <a
-                href={sheetSettings.driveFolderUrl || DEFAULT_DRIVE_FOLDER_URL}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex items-center gap-1 font-medium text-[#1f4e79] hover:underline"
+            <div className="mt-4">
+              <label
+                htmlFor="drive-folder-url"
+                className="block text-sm font-semibold text-slate-800"
               >
-                Open Drive Folder
-                <ExternalLink className="h-3 w-3" />
-              </a>{' '}
-              <span className="text-slate-500">
-                (files saved as <span className="font-mono-tabular">ID, Semester.pdf</span> and
-                linked in column 15)
-              </span>
-            </p>
+                Google Drive PDF Backup Folder Link (fixed until changed by Admin)
+              </label>
+              <div className="mt-1.5 flex gap-2">
+                <input
+                  id="drive-folder-url"
+                  type="url"
+                  value={driveFolderUrl}
+                  onChange={(e) => setDriveFolderUrl(e.target.value)}
+                  placeholder="https://drive.google.com/drive/folders/..."
+                  className="block w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 font-mono-tabular focus:border-[#1f4e79] focus:outline-2 focus:outline-[#1f4e79]/20"
+                />
+                <a
+                  href={sheetSettings.driveFolderUrl || DEFAULT_DRIVE_FOLDER_URL}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-[#1f4e79] hover:bg-slate-50 whitespace-nowrap shrink-0"
+                >
+                  Open Folder
+                  <ExternalLink className="h-3.5 w-3.5" />
+                </a>
+              </div>
+              <p className="mt-1 text-xs text-slate-500">
+                Each student PDF is stored inside a semester subfolder (e.g.{' '}
+                <span className="font-mono-tabular">Fall 2026 [Final Exam]/</span>) as{' '}
+                <span className="font-mono-tabular">ID, Semester.pdf</span> and shown in Google
+                Sheet column 15 as a clickable hyperlink.
+              </p>
+            </div>
             {sheetSettings.lastWebhookError && (
               <div
                 role="alert"
@@ -497,7 +598,7 @@ export function GoogleSheetsPanel({
               onClick={() => void handleWebhookAction('save')}
               className="rounded-md bg-[#1f4e79] px-4 py-2 text-xs font-semibold text-white hover:bg-[#163a5c] disabled:opacity-60 whitespace-nowrap shrink-0"
             >
-              Save Backup URL
+              Save Backup URL &amp; Drive Link
             </button>
             <button
               type="button"
@@ -544,10 +645,10 @@ export function GoogleSheetsPanel({
               role="alert"
               className="rounded-md border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs leading-relaxed text-amber-900"
             >
-              Update required for Google Drive PDF uploads: click{' '}
-              <strong>Show Setup Script</strong>, copy the latest script into Apps Script, then{' '}
-              <strong>Deploy → Manage deployments → Edit → New version → Deploy</strong> and approve
-              Drive access.
+              Update required for semester-wise Drive PDF folders and clickable Sheet PDF
+              hyperlinks: click <strong>Show Setup Script</strong>, copy the latest script into Apps
+              Script, then <strong>Deploy → Manage deployments → Edit → New version → Deploy</strong>{' '}
+              and approve Google Drive access.
             </div>
           )}
 
@@ -682,6 +783,7 @@ export function GoogleSheetsPanel({
           backupEmail,
           spreadsheetUrl,
           sheetName: selectedTab,
+          driveFolderUrl,
         }),
       });
       if (res.status === 401) {

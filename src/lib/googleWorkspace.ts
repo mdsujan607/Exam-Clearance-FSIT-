@@ -156,3 +156,12 @@ export function extractSpreadsheetId(input: string): string {
   if (/^[a-zA-Z0-9-_]{20,}$/.test(trimmed)) return trimmed;
   return '';
 }
+
+export function extractDriveFolderId(input: string): string {
+  const trimmed = input.trim();
+  if (!trimmed) return '';
+  const match = trimmed.match(/\/folders\/([a-zA-Z0-9-_]+)/);
+  if (match && match[1]) return match[1];
+  if (/^[a-zA-Z0-9-_]{10,128}$/.test(trimmed)) return trimmed;
+  return '';
+}

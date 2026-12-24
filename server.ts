@@ -142,6 +142,50 @@ function isValidGoogleDriveUrl(input: unknown): input is string {
   }
 }
 
+function parseDriveFolderId(input: string): string {
+  const trimmed = input.trim();
+  if (!trimmed) return '';
+  try {
+    if (trimmed.startsWith('http://') || trimmed.startsWith('https://')) {
+      const parsed = new URL(trimmed);
+      if (parsed.protocol !== 'https:' || parsed.hostname !== 'drive.google.com') {
+        return '';
+      }
+      const match = parsed.pathname.match(/\/folders\/([a-zA-Z0-9-_]+)/);
+      return match && match[1] ? match[1] : '';
+    }
+  } catch {
+    return '';
+  }
+  return /^[a-zA-Z0-9-_]{10,128}$/.test(trimmed) ? trimmed : '';
+}
+
+function extractDriveUrlFromCell(raw: unknown): string {
+  const text = String(raw ?? '').trim();
+  if (!text) return '';
+  if (isValidGoogleDriveUrl(raw as string)) return text;
+  const match = text.match(/^=HYPERLINK\(\s*"([^"]+)"/i);
+  if (match && match[1] && isValidGoogleDriveUrl(match[1])) {
+    return match[1].trim();
+  }
+  return '';
+}
+
+function buildSheetPdfHyperlinkCell(rec: PermissionRecord): string {
+  const label =
+    rec.applicationFileName ||
+    buildApplicationPdfName(rec.studentId, rec.semesterName || DEFAULT_SEMESTER_NAME);
+  if (rec.applicationFileUrl && isValidGoogleDriveUrl(rec.applicationFileUrl)) {
+    const safeUrl = rec.applicationFileUrl.trim().replace(/"/g, '%22');
+    const safeLabel = String(label || 'Application PDF.pdf')
+      .replace(/[\r\n\0-\x1f\x7f]/g, ' ')
+      .replace(/"/g, '""')
+      .trim();
+    return `=HYPERLINK("${safeUrl}","${safeLabel}")`;
+  }
+  return label || '';
+}
+
 function resolveUploadPath(fileId: string): string | null {
   if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.pdf$/i.test(fileId)) {
     return null;
@@ -978,7 +1022,7 @@ function recordToSheetRow(r: PermissionRecord): string[] {
     r.pay,
     r.remind,
     r.semesterName || '',
-    r.applicationFileUrl || r.applicationFileName || '',
+    buildSheetPdfHyperlinkCell(r),
   ];
 }
 
@@ -1577,18 +1621,39 @@ async function startServer() {
       return;
     }
 
+    const driveFolderInput =
+      typeof req.body?.driveFolderUrl === 'string' ? req.body.driveFolderUrl.trim() : '';
+    let parsedDriveFolderId = '';
+    if (driveFolderInput) {
+      parsedDriveFolderId = parseDriveFolderId(driveFolderInput);
+      if (!parsedDriveFolderId) {
+        res.status(400).json({
+          error:
+            'Enter a valid Google Drive folder link (https://drive.google.com/drive/folders/...) or Folder ID.',
+        });
+        return;
+      }
+    }
+
     const savedResult = await withLock(() => {
       const store = readStore();
       const canonicalUrl = `https://docs.google.com/spreadsheets/d/${spreadsheetId}/edit`;
       const prevSpreadsheetId = store.sheetSettings.spreadsheetId;
       const prevSheetName = store.sheetSettings.sheetName;
       const nextSheetName = sheetName || store.sheetSettings.sheetName || DEFAULT_SHEET_NAME;
+      const nextDriveFolderId =
+        parsedDriveFolderId || store.sheetSettings.driveFolderId || DEFAULT_DRIVE_FOLDER_ID;
+      const nextDriveFolderUrl = parsedDriveFolderId
+        ? `https://drive.google.com/drive/folders/${parsedDriveFolderId}?usp=sharing`
+        : store.sheetSettings.driveFolderUrl || DEFAULT_DRIVE_FOLDER_URL;
       store.sheetSettings = {
         ...store.sheetSettings,
         backupEmail,
         spreadsheetId,
         spreadsheetUrl: canonicalUrl,
         sheetName: nextSheetName,
+        driveFolderId: nextDriveFolderId,
+        driveFolderUrl: nextDriveFolderUrl,
       };
       if (prevSpreadsheetId !== spreadsheetId || prevSheetName !== nextSheetName) {
         for (const r of store.records) {
@@ -1793,12 +1858,31 @@ async function startServer() {
       });
       return;
     }
+    const rawDriveFolder =
+      typeof req.body?.driveFolderUrl === 'string' ? req.body.driveFolderUrl.trim() : '';
+    let nextDriveFolderId = '';
+    if (rawDriveFolder) {
+      nextDriveFolderId = parseDriveFolderId(rawDriveFolder);
+      if (!nextDriveFolderId) {
+        res.status(400).json({
+          error:
+            'Enter a valid Google Drive folder link (https://drive.google.com/drive/folders/...) or Folder ID.',
+        });
+        return;
+      }
+    }
     const saved = await withLock(() => {
       const store = readStore();
       store.sheetSettings = {
         ...store.sheetSettings,
         webhookUrl: rawUrl,
         lastWebhookError: null,
+        ...(nextDriveFolderId
+          ? {
+              driveFolderId: nextDriveFolderId,
+              driveFolderUrl: `https://drive.google.com/drive/folders/${nextDriveFolderId}?usp=sharing`,
+            }
+          : {}),
       };
       writeStore(store);
       return store.sheetSettings;
@@ -1849,8 +1933,10 @@ async function startServer() {
         if (!ct.includes('application/json')) {
           scriptOutdated = true;
         } else {
-          const getJson = (await getResp.json()) as { ok?: boolean };
-          if (!getJson?.ok) scriptOutdated = true;
+          const getJson = (await getResp.json()) as { ok?: boolean; version?: number };
+          if (!getJson?.ok || Number(getJson.version || 0) < 2) {
+            scriptOutdated = true;
+          }
         }
       } finally {
         clearTimeout(getTimer);
@@ -2210,7 +2296,7 @@ async function startServer() {
       const readRange = encodeURIComponent(`${escapeSheetTitle(tabName)}!A1:O`);
       const existingResp = await googleSheetsFetch(
         googleToken,
-        `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${readRange}`,
+        `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${readRange}?valueRenderOption=FORMULA`,
       );
       if (!existingResp.ok) {
         res.status(existingResp.status).json({
@@ -2279,8 +2365,17 @@ async function startServer() {
         const existingRowNumber = rowIndexByKey.get(key);
         const rowValues = recordToSheetRow(rec);
         const existingPdf = existingPdfByKey.get(key) || '';
-        if (!rec.applicationFileUrl && /^https:\/\/drive\.google\.com\//i.test(existingPdf)) {
-          rowValues[14] = existingPdf;
+        const existingDriveUrl = extractDriveUrlFromCell(existingPdf);
+        if (!rec.applicationFileUrl && existingDriveUrl) {
+          const label =
+            rec.applicationFileName ||
+            buildApplicationPdfName(rec.studentId, rec.semesterName || DEFAULT_SEMESTER_NAME);
+          const safeUrl = existingDriveUrl.replace(/"/g, '%22');
+          const safeLabel = String(label || 'Application PDF.pdf')
+            .replace(/[\r\n\0-\x1f\x7f]/g, ' ')
+            .replace(/"/g, '""')
+            .trim();
+          rowValues[14] = `=HYPERLINK("${safeUrl}","${safeLabel}")`;
         }
         if (existingRowNumber) {
           updates.push({
@@ -2395,7 +2490,7 @@ async function startServer() {
     const readRange = encodeURIComponent(`${escapeSheetTitle(tabName)}!A2:O`);
     const readResp = await googleSheetsFetch(
       googleToken,
-      `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${readRange}`,
+      `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${readRange}?valueRenderOption=FORMULA`,
     );
 
     if (!readResp.ok) {
@@ -2445,8 +2540,9 @@ async function startServer() {
           existing.semesterName = String(row[13] || existing.semesterName || '').trim();
           if (row[14]) {
             const pdfCell = String(row[14]).trim();
-            if (isValidGoogleDriveUrl(pdfCell)) {
-              existing.applicationFileUrl = pdfCell;
+            const extractedUrl = extractDriveUrlFromCell(pdfCell);
+            if (extractedUrl) {
+              existing.applicationFileUrl = extractedUrl;
             } else {
               existing.applicationFileName = sanitizePdfFilename(pdfCell);
             }
@@ -2457,6 +2553,7 @@ async function startServer() {
           const nextRow =
             store.records.reduce((max, r) => (r.row > max ? r.row : max), 1) + 1;
           const pdfCell = row[14] ? String(row[14]).trim() : '';
+          const extractedUrl = extractDriveUrlFromCell(pdfCell);
           store.records.push({
             id: crypto.randomUUID(),
             row: nextRow,
@@ -2474,8 +2571,8 @@ async function startServer() {
             pay: payRaw === 'Paid' ? 'Paid' : 'Due',
             remind: String(row[12] || '').trim(),
             semesterName: String(row[13] || '').trim(),
-            ...(isValidGoogleDriveUrl(pdfCell)
-              ? { applicationFileUrl: pdfCell }
+            ...(extractedUrl
+              ? { applicationFileUrl: extractedUrl }
               : pdfCell
                 ? { applicationFileName: sanitizePdfFilename(pdfCell) }
                 : {}),
