@@ -30,9 +30,11 @@ const DEFAULT_SHEET_NAME = 'Exam Permission';
 const DEFAULT_DRIVE_FOLDER_ID =
   process.env.GOOGLE_DRIVE_FOLDER_ID?.trim() || '1VTWIGqx2-YxE-S0YiFyNmD1KPVgdO4uJ';
 const DEFAULT_DRIVE_FOLDER_URL = `https://drive.google.com/drive/folders/${DEFAULT_DRIVE_FOLDER_ID}?usp=sharing`;
+const LEGACY_V1_WEBHOOK_URL =
+  'https://script.google.com/macros/s/AKfycbzByZxePYwlVMXwP28UyNw2GTxDTTDQmM8SxlFLnhvuHS1V7Bnu-HNzfQgA1ed0nvkh/exec';
 const DEFAULT_WEBHOOK_URL =
   process.env.GOOGLE_SHEET_WEBHOOK_URL?.trim() ||
-  'https://script.google.com/macros/s/AKfycbzByZxePYwlVMXwP28UyNw2GTxDTTDQmM8SxlFLnhvuHS1V7Bnu-HNzfQgA1ed0nvkh/exec';
+  'https://script.google.com/macros/s/AKfycbx4dYoTgo19Y1h_96WQp61Q_pa2MOVq8bHOYkbeqyPVve33XHJZThbr-8oL6Y7Jg4LL/exec';
 const DEFAULT_SEMESTER_NAME = process.env.SEMESTER_NAME?.trim() || 'Fall 2026 [Final Exam]';
 
 function cleanSemesterLabel(raw: unknown): string {
@@ -316,11 +318,18 @@ function readStore(): StoreData {
             : defaults.sheetName,
         lastSyncedAt: typeof s?.lastSyncedAt === 'string' ? s.lastSyncedAt : null,
         webhookUrl:
-          typeof s?.webhookUrl === 'string' && s.webhookUrl.trim()
+          typeof s?.webhookUrl === 'string' &&
+          s.webhookUrl.trim() &&
+          s.webhookUrl.trim() !== LEGACY_V1_WEBHOOK_URL
             ? s.webhookUrl.trim()
             : defaults.webhookUrl,
         lastWebhookAt: typeof s?.lastWebhookAt === 'string' ? s.lastWebhookAt : null,
-        lastWebhookError: typeof s?.lastWebhookError === 'string' ? s.lastWebhookError : null,
+        lastWebhookError:
+          typeof s?.webhookUrl === 'string' && s.webhookUrl.trim() === LEGACY_V1_WEBHOOK_URL
+            ? null
+            : typeof s?.lastWebhookError === 'string'
+              ? s.lastWebhookError
+              : null,
         driveFolderId:
           typeof s?.driveFolderId === 'string' && /^[a-zA-Z0-9_-]{10,}$/.test(s.driveFolderId.trim())
             ? s.driveFolderId.trim()
