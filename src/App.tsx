@@ -112,8 +112,8 @@ export default function App() {
                 alt="Daffodil International University"
                 className="h-9 w-auto object-contain sm:h-10"
               />
-              <span className="border-l border-slate-200 pl-3 text-base font-bold tracking-tight text-[#1f4e79] whitespace-nowrap">
-                FSIT Exam Office
+              <span className="border-l border-slate-200 pl-3 text-sm font-bold tracking-tight text-[#1f4e79] whitespace-nowrap sm:text-base">
+                OFFICE OF THE DEAN, FSIT, DIU
               </span>
             </div>
           ) : (
@@ -130,8 +130,8 @@ export default function App() {
                 alt="Daffodil International University"
                 className="h-9 w-auto object-contain sm:h-10"
               />
-              <span className="hidden border-l border-slate-200 pl-3 text-base font-bold tracking-tight text-[#1f4e79] whitespace-nowrap sm:inline">
-                FSIT Exam Office
+              <span className="hidden border-l border-slate-200 pl-3 text-sm font-bold tracking-tight text-[#1f4e79] whitespace-nowrap sm:inline lg:text-base">
+                OFFICE OF THE DEAN, FSIT, DIU
               </span>
             </a>
           )}
