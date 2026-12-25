@@ -2225,10 +2225,21 @@ async function startServer() {
       return;
     }
     const snapshot = readStore();
+    const rawDriveFolder =
+      typeof req.body?.driveFolderUrl === 'string' ? req.body.driveFolderUrl.trim() : '';
+    const driveFolderId =
+      (rawDriveFolder ? parseDriveFolderId(rawDriveFolder) : '') ||
+      snapshot.sheetSettings.driveFolderId ||
+      DEFAULT_DRIVE_FOLDER_ID;
+    const activeTab = sanitizeSheetTabName(
+      snapshot.sheetSettings.semesterName || snapshot.sheetSettings.sheetName,
+      DEFAULT_SHEET_NAME,
+    );
     const hookRes = await callAppsScriptWebhook(rawUrl, {
       action: 'ping',
       spreadsheetId: snapshot.sheetSettings.spreadsheetId,
-      sheetName: snapshot.sheetSettings.sheetName || DEFAULT_SHEET_NAME,
+      driveFolderId,
+      sheetName: activeTab,
       headers: HEADERS,
     });
     if (!hookRes.ok) {
@@ -2241,41 +2252,59 @@ async function startServer() {
       res.status(502).json({ error: errMsg });
       return;
     }
-    let scriptOutdated = false;
-    try {
-      const getController = new AbortController();
-      const getTimer = setTimeout(() => getController.abort(), 8000);
+    let scriptOutdated = hookRes.version === undefined || hookRes.version < 3;
+    if (!scriptOutdated) {
       try {
-        const getResp = await fetch(rawUrl, {
-          method: 'GET',
-          redirect: 'follow',
-          signal: getController.signal,
-        });
-        const ct = getResp.headers.get('content-type') || '';
-        if (!ct.includes('application/json')) {
-          scriptOutdated = true;
-        } else {
-          const getJson = (await getResp.json()) as { ok?: boolean; version?: number };
-          if (!getJson?.ok || Number(getJson.version || 0) < 3) {
+        const getController = new AbortController();
+        const getTimer = setTimeout(() => getController.abort(), 8000);
+        try {
+          const getResp = await fetch(rawUrl, {
+            method: 'GET',
+            redirect: 'follow',
+            signal: getController.signal,
+          });
+          const ct = getResp.headers.get('content-type') || '';
+          if (!ct.includes('application/json')) {
             scriptOutdated = true;
+          } else {
+            const getJson = (await getResp.json()) as { ok?: boolean; version?: number };
+            if (!getJson?.ok || Number(getJson.version || 0) < 3) {
+              scriptOutdated = true;
+            }
           }
+        } finally {
+          clearTimeout(getTimer);
         }
-      } finally {
-        clearTimeout(getTimer);
+      } catch {
+        // Ignore GET probe network hiccup; POST ping already succeeded with v3
       }
-    } catch {
-      // Ignore GET probe network hiccup; POST ping already succeeded
     }
+
+    const warningMsg = scriptOutdated
+      ? 'Your Google Apps Script is still an older version. Click "Copy Fixed Script (v3)", paste it into Extensions → Apps Script (replace all old code), Save, and click Deploy → Manage deployments → Edit → New version → Deploy.'
+      : hookRes.driveError
+        ? `Google Drive folder error: ${hookRes.driveError}`
+        : null;
 
     const checkedAt = formatDhakaTimestamp();
     await withLock(() => {
       const store = readStore();
       store.sheetSettings.webhookUrl = rawUrl;
+      if (driveFolderId) {
+        store.sheetSettings.driveFolderId = driveFolderId;
+        store.sheetSettings.driveFolderUrl = `https://drive.google.com/drive/folders/${driveFolderId}?usp=sharing`;
+      }
       store.sheetSettings.lastWebhookAt = checkedAt;
-      store.sheetSettings.lastWebhookError = null;
+      store.sheetSettings.lastWebhookError = warningMsg;
       writeStore(store);
     });
-    res.json({ ok: true, checkedAt, scriptOutdated });
+    res.json({
+      ok: true,
+      checkedAt,
+      scriptOutdated,
+      version: hookRes.version,
+      driveError: hookRes.driveError,
+    });
   });
 
   app.post('/api/admin/webhook/sync-all', requireAdmin, async (req, res) => {
@@ -2305,7 +2334,7 @@ async function startServer() {
       store.sheetSettings.webhookUrl = rawUrl;
       store.sheetSettings.lastWebhookAt = syncedAt;
       store.sheetSettings.lastSyncedAt = syncedAt;
-      store.sheetSettings.lastWebhookError = null;
+      store.sheetSettings.lastWebhookError = hookRes.driveError || null;
       writeStore(store);
     });
     res.json({
@@ -2313,6 +2342,7 @@ async function startServer() {
       total: snapshot.records.length,
       appended: hookRes.appended ?? 0,
       updated: hookRes.updated ?? 0,
+      driveError: hookRes.driveError,
       syncedAt,
     });
   });
