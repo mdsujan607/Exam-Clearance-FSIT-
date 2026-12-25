@@ -1962,8 +1962,27 @@ async function startServer() {
   app.post('/api/admin/action', requireAdmin, async (req, res) => {
     const recordId = typeof req.body?.recordId === 'string' ? req.body.recordId : '';
     const action = req.body?.action as AdminActionType;
+    const sendEmail = req.body?.sendEmail !== false;
+    const customEmailBody =
+      typeof req.body?.customEmailBody === 'string' ? req.body.customEmailBody.trim() : '';
+    const targetEmailOverride =
+      typeof req.body?.targetEmail === 'string' ? req.body.targetEmail.trim().toLowerCase() : '';
+
     if (!recordId || !['approve', 'unapprove', 'paid', 'due'].includes(action)) {
       res.status(400).json({ error: 'Invalid action request.' });
+      return;
+    }
+    if (action === 'approve' && sendEmail && customEmailBody.length > 2000) {
+      res.status(400).json({ error: 'Approval email message must be 2000 characters or fewer.' });
+      return;
+    }
+    if (
+      action === 'approve' &&
+      sendEmail &&
+      targetEmailOverride &&
+      !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(targetEmailOverride)
+    ) {
+      res.status(400).json({ error: 'Enter a valid recipient email address.' });
       return;
     }
 
@@ -1978,20 +1997,24 @@ async function startServer() {
         if (action === 'approve') {
           rec.status = 'Approved';
           rec.approved = formatDhakaTimestamp();
-          createdEmail = recordEmail(store, {
-            to: rec.email,
-            subject: buildStudentPaymentEmailSubject('approval', {
+          if (sendEmail) {
+            createdEmail = recordEmail(store, {
+              to: targetEmailOverride || rec.email,
+              subject: buildStudentPaymentEmailSubject('approval', {
+                studentId: rec.studentId,
+                due: rec.due,
+              }),
+              body:
+                customEmailBody ||
+                buildStudentPaymentEmailBody({
+                  studentId: rec.studentId,
+                  due: rec.due,
+                  dueDate: rec.dueDate,
+                }),
+              kind: 'approval',
               studentId: rec.studentId,
-              due: rec.due,
-            }),
-            body: buildStudentPaymentEmailBody({
-              studentId: rec.studentId,
-              due: rec.due,
-              dueDate: rec.dueDate,
-            }),
-            kind: 'approval',
-            studentId: rec.studentId,
-          });
+            });
+          }
         } else if (action === 'unapprove') {
           rec.status = 'Pending';
           rec.approved = '';
@@ -2006,7 +2029,7 @@ async function startServer() {
       });
 
       const googleToken = getGoogleToken(req);
-      let emailDelivery: 'sent' | 'logged' = 'logged';
+      let emailDelivery: 'sent' | 'logged' | 'skipped' = sendEmail ? 'logged' : 'skipped';
       let googleAuthExpired = false;
       if (emailEntry && googleToken) {
         const adminEmail =

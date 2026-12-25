@@ -76,6 +76,9 @@ export function AdminConsoleView({
   const [runningReminders, setRunningReminders] = useState(false);
   const [confirmRunReminders, setConfirmRunReminders] = useState(false);
   const [pendingApproveRecord, setPendingApproveRecord] = useState<PermissionRecord | null>(null);
+  const [approveTargetEmail, setApproveTargetEmail] = useState('');
+  const [approveEmailBody, setApproveEmailBody] = useState('');
+  const [approveModeBusy, setApproveModeBusy] = useState<'sheet-only' | 'with-email' | null>(null);
   const [copiedFormUrl, setCopiedFormUrl] = useState(false);
   const [followupRecord, setFollowupRecord] = useState<PermissionRecord | null>(null);
   const [followupTargetEmail, setFollowupTargetEmail] = useState('');
@@ -456,9 +459,16 @@ export function AdminConsoleView({
     }
   }
 
-  async function executeAction(recordId: string, action: AdminActionType) {
+  async function executeAction(
+    recordId: string,
+    action: AdminActionType,
+    approveOpts?: { sendEmail?: boolean; customEmailBody?: string; targetEmail?: string },
+  ) {
     if (!token) return;
     setBusyRecordId(recordId);
+    if (action === 'approve') {
+      setApproveModeBusy(approveOpts?.sendEmail === false ? 'sheet-only' : 'with-email');
+    }
     setStatusMessage(null);
     try {
       const headers: Record<string, string> = {
@@ -471,7 +481,19 @@ export function AdminConsoleView({
       const res = await fetch('/api/admin/action', {
         method: 'POST',
         headers,
-        body: JSON.stringify({ recordId, action }),
+        body: JSON.stringify({
+          recordId,
+          action,
+          ...(action === 'approve' && approveOpts
+            ? {
+                sendEmail: approveOpts.sendEmail,
+                ...(approveOpts.customEmailBody
+                  ? { customEmailBody: approveOpts.customEmailBody }
+                  : {}),
+                ...(approveOpts.targetEmail ? { targetEmail: approveOpts.targetEmail } : {}),
+              }
+            : {}),
+        }),
       });
       if (res.status === 401) {
         onUnauthorized();
@@ -479,7 +501,7 @@ export function AdminConsoleView({
       }
       const data = (await res.json()) as {
         ok?: boolean;
-        emailDelivery?: 'sent' | 'logged';
+        emailDelivery?: 'sent' | 'logged' | 'skipped';
         googleAuthExpired?: boolean;
         sheetSynced?: boolean;
         sheetSyncError?: string;
@@ -498,9 +520,11 @@ export function AdminConsoleView({
       }
       const labelMap: Record<AdminActionType, string> = {
         approve:
-          data.emailDelivery === 'sent'
-            ? 'Approved and confirmation email sent via Gmail.'
-            : 'Approved and logged in Email Outbox (sign in with Google to send via Gmail).',
+          data.emailDelivery === 'skipped'
+            ? 'Approved (no email sent).'
+            : data.emailDelivery === 'sent'
+              ? 'Approved and email sent via Gmail.'
+              : 'Approved and logged in Email Outbox (sign in with Google to send via Gmail).',
         unapprove: 'Approval reverted to Pending.',
         paid: 'Marked Paid. Reminders stopped.',
         due: 'Marked Due.',
@@ -519,6 +543,7 @@ export function AdminConsoleView({
       setStatusMessage({ text: 'Network error updating record.', tone: 'err' });
     } finally {
       setBusyRecordId(null);
+      setApproveModeBusy(null);
       setPendingApproveRecord(null);
     }
   }
@@ -1390,7 +1415,17 @@ export function AdminConsoleView({
                               <button
                                 type="button"
                                 disabled={busy}
-                                onClick={() => setPendingApproveRecord(r)}
+                                onClick={() => {
+                                  setPendingApproveRecord(r);
+                                  setApproveTargetEmail(r.email);
+                                  setApproveEmailBody(
+                                    buildStudentPaymentEmailBody({
+                                      studentId: r.studentId,
+                                      due: r.due,
+                                      dueDate: r.dueDate,
+                                    }),
+                                  );
+                                }}
                                 className="inline-flex items-center gap-1 rounded bg-[#1f4e79] px-2.5 py-1 text-xs font-medium text-white hover:bg-[#163a5c] disabled:opacity-50"
                               >
                                 <Check className="h-3 w-3" />
@@ -1546,7 +1581,7 @@ export function AdminConsoleView({
         </div>
       )}
 
-      {/* Confirmation dialog for physical approval */}
+      {/* Confirmation dialog for physical approval with two options */}
       {pendingApproveRecord && (
         <div
           role="dialog"
@@ -1554,35 +1589,110 @@ export function AdminConsoleView({
           aria-labelledby="approve-dialog-title"
           className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4"
         >
-          <div className="w-full max-w-md rounded-lg border border-slate-200 bg-white p-6 shadow-lg">
+          <div className="w-full max-w-lg rounded-lg border border-slate-200 bg-white p-6 shadow-lg">
             <h2 id="approve-dialog-title" className="text-lg font-bold text-slate-900">
-              Confirm In-Person Verification
+              Approve Student Permission
             </h2>
-            <p className="mt-2 text-sm leading-relaxed text-slate-600">
-              Has student{' '}
-              <span className="font-semibold text-slate-900 font-mono-tabular">
+            <p className="mt-1 text-xs text-slate-500">
+              Student:{' '}
+              <span className="font-mono-tabular font-semibold text-slate-800">
                 {pendingApproveRecord.studentId}
               </span>{' '}
-              confirmed physically at the FSIT office? Approving will record the timestamp
-              and dispatch an approval email to{' '}
-              <span className="font-medium text-slate-900">{pendingApproveRecord.email}</span>.
+              · Due:{' '}
+              <span className="font-mono-tabular font-semibold text-slate-800">
+                {pendingApproveRecord.due} BDT
+              </span>{' '}
+              ({pendingApproveRecord.dueDate})
             </p>
-            <div className="mt-6 flex items-center justify-end gap-3">
+
+            <div className="mt-4 space-y-3">
+              <div>
+                <label
+                  htmlFor="approve-email"
+                  className="block text-xs font-semibold text-slate-800"
+                >
+                  Recipient Email (for &ldquo;Approve &amp; Send Email&rdquo;)
+                </label>
+                <input
+                  id="approve-email"
+                  type="email"
+                  value={approveTargetEmail}
+                  onChange={(e) => setApproveTargetEmail(e.target.value)}
+                  className="mt-1 block w-full rounded-md border border-slate-300 px-3 py-2 text-sm text-slate-900 focus:border-[#1f4e79] focus:outline-2 focus:outline-[#1f4e79]/20"
+                />
+              </div>
+
+              <div>
+                <div className="flex items-center justify-between">
+                  <label
+                    htmlFor="approve-msg"
+                    className="block text-xs font-semibold text-slate-800"
+                  >
+                    Approval Email Message
+                  </label>
+                  <span className="text-[11px] text-slate-500 font-mono-tabular">
+                    {approveEmailBody.length} chars
+                  </span>
+                </div>
+                <textarea
+                  id="approve-msg"
+                  rows={9}
+                  value={approveEmailBody}
+                  onChange={(e) => setApproveEmailBody(e.target.value)}
+                  className="mt-1 block w-full rounded-md border border-slate-300 px-3 py-2 text-sm text-slate-900 focus:border-[#1f4e79] focus:outline-2 focus:outline-[#1f4e79]/20"
+                />
+              </div>
+
+              {googleToken ? (
+                <p className="text-xs text-emerald-700">
+                  Gmail connected ({googleUser?.email || 'office account'}). Choose whether to
+                  update Google Sheet only, or update Sheet and send this email.
+                </p>
+              ) : (
+                <p className="text-xs text-amber-700">
+                  Sign in with Google to send via Gmail immediately, or use{' '}
+                  <strong>Approve &amp; Update Sheet</strong> without sending email.
+                </p>
+              )}
+            </div>
+
+            <div className="mt-6 flex flex-wrap items-center justify-end gap-2">
               <button
                 type="button"
+                disabled={busyRecordId === pendingApproveRecord.id}
                 onClick={() => setPendingApproveRecord(null)}
-                className="rounded-md border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50"
+                className="rounded-md border border-slate-300 bg-white px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
               >
                 Cancel
               </button>
               <button
                 type="button"
                 disabled={busyRecordId === pendingApproveRecord.id}
-                onClick={() => void executeAction(pendingApproveRecord.id, 'approve')}
-                className="rounded-md bg-[#1f4e79] px-4 py-2 text-sm font-semibold text-white hover:bg-[#163a5c] disabled:opacity-60"
+                onClick={() =>
+                  void executeAction(pendingApproveRecord.id, 'approve', { sendEmail: false })
+                }
+                className="inline-flex items-center gap-1.5 rounded-md border border-[#1f4e79] bg-white px-3.5 py-2 text-xs font-semibold text-[#1f4e79] hover:bg-[#1f4e79]/5 disabled:opacity-60"
               >
-                {busyRecordId === pendingApproveRecord.id
-                  ? 'Approving…'
+                <Check className="h-3.5 w-3.5" />
+                {busyRecordId === pendingApproveRecord.id && approveModeBusy === 'sheet-only'
+                  ? 'Updating Sheet…'
+                  : 'Approve & Update Sheet'}
+              </button>
+              <button
+                type="button"
+                disabled={busyRecordId === pendingApproveRecord.id || !approveEmailBody.trim()}
+                onClick={() =>
+                  void executeAction(pendingApproveRecord.id, 'approve', {
+                    sendEmail: true,
+                    customEmailBody: approveEmailBody,
+                    targetEmail: approveTargetEmail,
+                  })
+                }
+                className="inline-flex items-center gap-1.5 rounded-md bg-[#1f4e79] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#163a5c] disabled:opacity-60"
+              >
+                <Mail className="h-3.5 w-3.5" />
+                {busyRecordId === pendingApproveRecord.id && approveModeBusy === 'with-email'
+                  ? 'Sending Email…'
                   : 'Approve & Send Email'}
               </button>
             </div>
