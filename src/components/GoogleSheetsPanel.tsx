@@ -146,10 +146,12 @@ function doPost(e) {
       'Status','Approved At','Payment','Last Reminder','Semester','Application PDF'
     ];
     var rootDriveFolder = null;
+    var driveError = '';
     if (driveFolderId) {
       try {
         rootDriveFolder = DriveApp.getFolderById(driveFolderId);
       } catch (folderErr) {
+        driveError = 'Cannot open Drive folder ' + driveFolderId + ': ' + String(folderErr);
         rootDriveFolder = null;
       }
     }
@@ -167,15 +169,20 @@ function doPost(e) {
         }
         if (semNames.length === 0) semNames.push(fallbackTab);
         for (var f = 0; f < semNames.length; f++) {
-          var sub = getOrCreateSemesterFolder_(rootDriveFolder, semNames[f]);
-          createdFolders.push(sub.getName());
+          try {
+            var sub = getOrCreateSemesterFolder_(rootDriveFolder, semNames[f]);
+            createdFolders.push(sub.getName());
+          } catch (subErr) {
+            driveError = String(subErr);
+          }
         }
       }
       return ContentService.createTextOutput(JSON.stringify({
         ok: true,
         version: 3,
         sheet: ensured.getName(),
-        folders: createdFolders
+        folders: createdFolders,
+        driveError: driveError || undefined
       })).setMimeType(ContentService.MimeType.JSON);
     }
     var records = Array.isArray(payload.records) ? payload.records : [];
@@ -194,19 +201,27 @@ function doPost(e) {
       tabs.push(sh.getName());
       var lastRow = sh.getLastRow();
       var keyMap = {};
+      var studentRowsMap = {};
       var existingPdfUrlMap = {};
       var existingPdfLabelMap = {};
       if (lastRow > 1) {
         var existingRows = sh.getRange(2, 2, lastRow - 1, 14).getDisplayValues();
         var existingPdfFormulas = sh.getRange(2, 15, lastRow - 1, 1).getFormulas();
         for (var i = 0; i < existingRows.length; i++) {
-          var rowKey = String(existingRows[i][0]).trim() + '|' + String(existingRows[i][1]).trim().toUpperCase();
-          keyMap[rowKey] = i + 2;
+          var rowNum = i + 2;
+          var rDate = String(existingRows[i][0]).trim();
+          var rSid = String(existingRows[i][1]).trim().toUpperCase();
+          var rowKey = rDate + '|' + rSid;
+          keyMap[rowKey] = rowNum;
+          if (rSid) {
+            if (!studentRowsMap[rSid]) studentRowsMap[rSid] = [];
+            studentRowsMap[rSid].push(rowNum);
+          }
           var displayVal = String(existingRows[i][13] || '').trim();
           var formulaVal = String((existingPdfFormulas[i] && existingPdfFormulas[i][0]) || '').trim();
           var foundUrl = extractDriveUrl_(formulaVal) || extractDriveUrl_(displayVal);
-          if (foundUrl) existingPdfUrlMap[rowKey] = foundUrl;
-          if (displayVal) existingPdfLabelMap[rowKey] = displayVal;
+          if (foundUrl) existingPdfUrlMap[rowNum] = foundUrl;
+          if (displayVal) existingPdfLabelMap[rowNum] = displayVal;
         }
       }
       var list = grouped[targetTab];
@@ -220,20 +235,28 @@ function doPost(e) {
           : buildPdfFileName_(r.studentId, semLabel);
 
         // Save new approved PDF inside its Semester subfolder in Google Drive
-        if (r.applicationPdfBase64 && !driveUrl && rootDriveFolder) {
-          var semFolder = getOrCreateSemesterFolder_(rootDriveFolder, semLabel);
-          var bytes = Utilities.base64Decode(r.applicationPdfBase64);
-          var blob = Utilities.newBlob(bytes, 'application/pdf', driveFileName);
-          var file = semFolder.createFile(blob);
-          try {
-            file.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);
-          } catch (shareErr) {
-            // Folder/domain sharing policy still keeps the file accessible to office accounts
-          }
-          driveUrl = file.getUrl();
-          driveFileId = file.getId();
-          if (r.id) {
-            uploadedFiles[r.id] = { fileUrl: driveUrl, fileId: driveFileId, fileName: driveFileName };
+        if (r.applicationPdfBase64 && !driveUrl) {
+          if (!rootDriveFolder) {
+            if (!driveError) driveError = 'Root Drive folder is not accessible.';
+          } else {
+            try {
+              var semFolder = getOrCreateSemesterFolder_(rootDriveFolder, semLabel);
+              var bytes = Utilities.base64Decode(r.applicationPdfBase64);
+              var blob = Utilities.newBlob(bytes, 'application/pdf', driveFileName);
+              var file = semFolder.createFile(blob);
+              try {
+                file.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);
+              } catch (shareErr) {
+                // Folder/domain sharing policy still keeps the file accessible to office accounts
+              }
+              driveUrl = file.getUrl();
+              driveFileId = file.getId();
+              if (r.id) {
+                uploadedFiles[r.id] = { fileUrl: driveUrl, fileId: driveFileId, fileName: driveFileName };
+              }
+            } catch (uploadErr) {
+              driveError = 'Failed to upload PDF to Drive: ' + String(uploadErr);
+            }
           }
         } else if (driveFileId && driveFileName) {
           // Keep Drive file name & semester subfolder synced if admin edits semester
@@ -261,26 +284,31 @@ function doPost(e) {
           }
         }
 
-        var k = String(r.pdate || '').trim() + '|' + String(r.studentId || '').trim().toUpperCase();
-        var finalDriveUrl = extractDriveUrl_(driveUrl) || existingPdfUrlMap[k] || '';
+        var sidKey = String(r.studentId || '').trim().toUpperCase();
+        var k = String(r.pdate || '').trim() + '|' + sidKey;
+        var sidMatches = studentRowsMap[sidKey] || [];
+        var targetRow = keyMap[k] || (sidMatches.length === 1 ? sidMatches[0] : 0);
+        if (!targetRow) {
+          targetRow = sh.getLastRow() + 1;
+          keyMap[k] = targetRow;
+          if (!studentRowsMap[sidKey]) studentRowsMap[sidKey] = [];
+          studentRowsMap[sidKey].push(targetRow);
+          appended++;
+        } else {
+          updated++;
+        }
+
+        var finalDriveUrl = extractDriveUrl_(driveUrl) || existingPdfUrlMap[targetRow] || '';
         var displayLabel = buildPdfLinkLabel_(r.studentId, semLabel);
 
         var textVals = [
-          safeCell_(r.timestamp), safeCell_(r.pdate), safeCell_(String(r.studentId || '').toUpperCase()),
+          safeCell_(r.timestamp), safeCell_(r.pdate), safeCell_(sidKey),
           safeCell_(r.dept), safeCell_(r.phone), safeCell_(r.guardian),
           safeCell_(r.due), safeCell_(r.dueDate), safeCell_(r.email),
           safeCell_(r.status || 'Pending'), safeCell_(r.approved || ''),
           safeCell_(r.pay || 'Due'), safeCell_(r.remind || ''),
           safeCell_(r.semesterName || '')
         ];
-        var targetRow = keyMap[k];
-        if (!targetRow) {
-          targetRow = sh.getLastRow() + 1;
-          keyMap[k] = targetRow;
-          appended++;
-        } else {
-          updated++;
-        }
         var textRange = sh.getRange(targetRow, 1, 1, textVals.length);
         textRange.setNumberFormat('@');
         textRange.setValues([textVals]);
@@ -289,16 +317,23 @@ function doPost(e) {
         if (finalDriveUrl) {
           pdfRange.setNumberFormat('General');
           pdfRange.setFormula(buildPdfHyperlinkFormula_(finalDriveUrl, displayLabel));
-          existingPdfUrlMap[k] = finalDriveUrl;
-          existingPdfLabelMap[k] = displayLabel;
+          existingPdfUrlMap[targetRow] = finalDriveUrl;
+          existingPdfLabelMap[targetRow] = displayLabel;
         } else {
           pdfRange.setNumberFormat('@');
-          pdfRange.setValue(safeCell_(r.applicationFileName || existingPdfLabelMap[k] || ''));
+          pdfRange.setValue(safeCell_(r.applicationFileName || existingPdfLabelMap[targetRow] || ''));
         }
       }
     }
-    return ContentService.createTextOutput(JSON.stringify({ ok: true, version: 3, appended: appended, updated: updated, tabs: tabs, uploadedFiles: uploadedFiles }))
-      .setMimeType(ContentService.MimeType.JSON);
+    return ContentService.createTextOutput(JSON.stringify({
+      ok: true,
+      version: 3,
+      appended: appended,
+      updated: updated,
+      tabs: tabs,
+      uploadedFiles: uploadedFiles,
+      driveError: driveError || undefined
+    })).setMimeType(ContentService.MimeType.JSON);
   } catch (err) {
     return ContentService.createTextOutput(JSON.stringify({ ok: false, error: String(err) }))
       .setMimeType(ContentService.MimeType.JSON);

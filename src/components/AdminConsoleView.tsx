@@ -391,6 +391,8 @@ export function AdminConsoleView({
         ok?: boolean;
         emailDelivery?: 'sent' | 'logged';
         googleAuthExpired?: boolean;
+        sheetSynced?: boolean;
+        sheetSyncError?: string;
         error?: string;
       };
       if (!res.ok || !data.ok) {
@@ -413,7 +415,15 @@ export function AdminConsoleView({
         paid: 'Marked Paid. Reminders stopped.',
         due: 'Marked Due.',
       };
-      setStatusMessage({ text: labelMap[action], tone: 'ok' });
+      const sheetNote = data.sheetSyncError
+        ? ` Notice: ${data.sheetSyncError}`
+        : data.sheetSynced
+          ? ' Google Sheet updated.'
+          : '';
+      setStatusMessage({
+        text: `${labelMap[action]}${sheetNote}`,
+        tone: data.sheetSyncError ? 'err' : 'ok',
+      });
       await fetchRecords(query);
     } catch {
       setStatusMessage({ text: 'Network error updating record.', tone: 'err' });
@@ -1017,7 +1027,31 @@ export function AdminConsoleView({
       )}
 
       {subTab === 'records' ? (
-        <div className="rounded-lg border border-slate-200 bg-white">
+        <div className="space-y-3">
+          {dashboard?.sheetSettings?.lastWebhookError && (
+            <div
+              role="alert"
+              className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900"
+            >
+              <div className="flex items-start gap-2.5 min-w-0 flex-1">
+                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+                <div className="min-w-0">
+                  <p className="font-medium text-amber-950">Google Sheet & Drive Sync Issue</p>
+                  <p className="mt-0.5 text-xs text-amber-800 break-words">
+                    {dashboard.sheetSettings.lastWebhookError}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSubTab('sheets')}
+                className="shrink-0 rounded-md border border-amber-300 bg-white px-3 py-1.5 text-xs font-medium text-amber-900 transition-colors hover:bg-amber-100 whitespace-nowrap"
+              >
+                Open Google Sheets Setup
+              </button>
+            </div>
+          )}
+          <div className="rounded-lg border border-slate-200 bg-white">
           <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 p-4">
             <div className="relative min-w-[260px] flex-1 sm:max-w-sm">
               <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
@@ -1225,6 +1259,14 @@ export function AdminConsoleView({
                                 PDF
                               </button>
                             )}
+                            {r.applicationFileId && !r.applicationFileUrl && (
+                              <span
+                                title="Re-deploy Apps Script v3 in Google Sheets tab to upload this PDF to Google Drive and create the column O link."
+                                className="rounded bg-amber-50 px-1.5 py-0.5 text-[10px] font-medium text-amber-800 border border-amber-200"
+                              >
+                                No Drive link
+                              </span>
+                            )}
                             {!r.applicationFileUrl && !r.applicationFileId && (
                               <span className="text-slate-400">
                                 {r.applicationFileName ? r.applicationFileName : '—'}
@@ -1310,6 +1352,7 @@ export function AdminConsoleView({
                 )}
               </tbody>
             </table>
+          </div>
           </div>
         </div>
       ) : subTab === 'sheets' && dashboard?.sheetSettings ? (
@@ -1595,6 +1638,8 @@ export function AdminConsoleView({
                         deliveryStatus?: string;
                         googleAuthExpired?: boolean;
                         gmailError?: string;
+                        sheetSynced?: boolean;
+                        sheetSyncError?: string;
                         error?: string;
                       };
                       if (!res.ok || !data.ok) {
@@ -1604,19 +1649,24 @@ export function AdminConsoleView({
                         });
                         return;
                       }
+                      const sheetNote = data.sheetSyncError
+                        ? ` (Sheet notice: ${data.sheetSyncError})`
+                        : data.sheetSynced
+                          ? ' Google Sheet updated.'
+                          : '';
                       if (data.googleAuthExpired) {
                         handleGoogleTokenExpired(
-                          `Follow-up saved in Outbox, but your Google session expired before Gmail could send. Sign in with Google again.`,
+                          `Follow-up saved in Outbox, but your Google session expired before Gmail could send. Sign in with Google again.${sheetNote}`,
                         );
                       } else {
                         setStatusMessage({
                           text:
                             data.deliveryStatus === 'sent'
-                              ? `Follow-up SMS/email sent via Gmail to ${followupTargetEmail}.`
+                              ? `Follow-up SMS/email sent via Gmail to ${followupTargetEmail}.${sheetNote}`
                               : data.gmailError
-                                ? `Logged in Email Outbox (Gmail error: ${data.gmailError}).`
-                                : `Follow-up recorded in Email Outbox and Last Reminder updated for ${followupRecord.studentId}.`,
-                          tone: data.gmailError ? 'err' : 'ok',
+                                ? `Logged in Email Outbox (Gmail error: ${data.gmailError}).${sheetNote}`
+                                : `Follow-up recorded in Email Outbox and Last Reminder updated for ${followupRecord.studentId}.${sheetNote}`,
+                          tone: data.gmailError || data.sheetSyncError ? 'err' : 'ok',
                         });
                       }
                       setFollowupRecord(null);

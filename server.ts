@@ -599,6 +599,8 @@ interface UploadedFileMeta {
 interface WebhookCallResult {
   ok: boolean;
   error?: string;
+  version?: number;
+  driveError?: string;
   appended?: number;
   updated?: number;
   uploadedFiles?: Record<string, UploadedFileMeta>;
@@ -645,6 +647,8 @@ async function callAppsScriptWebhook(
       const parsed = JSON.parse(text) as {
         ok?: boolean;
         error?: string;
+        version?: number;
+        driveError?: string;
         appended?: number;
         updated?: number;
         uploadedFiles?: Record<string, UploadedFileMeta>;
@@ -654,6 +658,8 @@ async function callAppsScriptWebhook(
       }
       return {
         ok: true,
+        version: typeof parsed.version === 'number' ? parsed.version : undefined,
+        driveError: typeof parsed.driveError === 'string' ? parsed.driveError : undefined,
         appended: parsed.appended,
         updated: parsed.updated,
         uploadedFiles: parsed.uploadedFiles,
@@ -763,6 +769,7 @@ async function syncRecordsViaWebhook(
   let totalAppended = 0;
   let totalUpdated = 0;
   let lastError: string | undefined;
+  let driveWarning: string | undefined;
 
   for (const rec of needsPdfUpload) {
     const payloadRec = buildWebhookRecordPayload(rec, true);
@@ -787,6 +794,19 @@ async function syncRecordsViaWebhook(
     totalAppended += hookRes.appended ?? 0;
     totalUpdated += hookRes.updated ?? 0;
     await persistUploadedFiles(hookRes.uploadedFiles);
+
+    if (hookRes.version !== undefined && hookRes.version < 3) {
+      driveWarning =
+        'Your deployed Google Apps Script is an older version. Open Google Sheets → Show Setup Script, replace all old code, and deploy a New version so PDFs upload to semester folders and column O becomes a clickable link.';
+    } else if (hookRes.driveError) {
+      driveWarning = `Google Drive PDF upload error: ${hookRes.driveError}`;
+    } else if (hasPdf && !hookRes.uploadedFiles?.[rec.id]?.fileUrl) {
+      driveWarning =
+        hookRes.version === undefined
+          ? 'Your deployed Google Apps Script is an older version (v1) without Drive PDF upload or column O hyperlinks. Open Google Sheets → Show Setup Script, paste the latest code, and click Deploy → Manage deployments → Edit → New version → Deploy.'
+          : 'PDF was sent to Apps Script but no Google Drive link was returned. Verify the Drive folder is shared with Editor access to deanoffice-fsit@daffodilvarsity.edu.bd and re-deploy a New version.';
+    }
+
     const syncedAt = formatDhakaTimestamp();
     await withLock(() => {
       const store = readStore();
@@ -794,7 +814,7 @@ async function syncRecordsViaWebhook(
       if (found) found.sheetSynced = true;
       store.sheetSettings.lastWebhookAt = syncedAt;
       store.sheetSettings.lastSyncedAt = syncedAt;
-      store.sheetSettings.lastWebhookError = null;
+      store.sheetSettings.lastWebhookError = driveWarning || null;
       writeStore(store);
     });
   }
@@ -816,6 +836,13 @@ async function syncRecordsViaWebhook(
       totalAppended += hookRes.appended ?? 0;
       totalUpdated += hookRes.updated ?? 0;
       await persistUploadedFiles(hookRes.uploadedFiles);
+      if (hookRes.version === undefined || hookRes.version < 3) {
+        driveWarning =
+          driveWarning ||
+          'Your deployed Google Apps Script is an older version (v1) without Drive PDF folders or column O hyperlinks. Open Google Sheets → Show Setup Script, replace all old code, and deploy a New version.';
+      } else if (hookRes.driveError) {
+        driveWarning = driveWarning || `Google Drive PDF error: ${hookRes.driveError}`;
+      }
       const syncedAt = formatDhakaTimestamp();
       const syncedIds = new Set(otherRecords.map((r) => r.id));
       await withLock(() => {
@@ -825,7 +852,7 @@ async function syncRecordsViaWebhook(
         }
         store.sheetSettings.lastWebhookAt = syncedAt;
         store.sheetSettings.lastSyncedAt = syncedAt;
-        store.sheetSettings.lastWebhookError = null;
+        store.sheetSettings.lastWebhookError = driveWarning || null;
         writeStore(store);
       });
     }
@@ -841,7 +868,190 @@ async function syncRecordsViaWebhook(
     return { ok: false, error: lastError, appended: totalAppended, updated: totalUpdated };
   }
 
-  return { ok: true, appended: totalAppended, updated: totalUpdated };
+  return {
+    ok: true,
+    driveError: driveWarning,
+    appended: totalAppended,
+    updated: totalUpdated,
+  };
+}
+
+async function syncRecordsDirectToSheetsApi(
+  googleToken: string,
+  spreadsheetId: string,
+  records: PermissionRecord[],
+  fallbackTab: string,
+): Promise<{ ok: boolean; error?: string; authExpired?: boolean }> {
+  if (!googleToken || !spreadsheetId || records.length === 0) {
+    return { ok: false, error: 'Missing Google sign-in token or spreadsheet ID.' };
+  }
+  const byTab = new Map<string, PermissionRecord[]>();
+  for (const rec of records) {
+    const tab = sanitizeSheetTabName(rec.semesterName || fallbackTab, fallbackTab);
+    const list = byTab.get(tab) || [];
+    list.push(rec);
+    byTab.set(tab, list);
+  }
+  const metaResp = await googleSheetsFetch(
+    googleToken,
+    `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}?fields=sheets.properties.title`,
+  );
+  if (!metaResp.ok) {
+    return {
+      ok: false,
+      authExpired: metaResp.status === 401,
+      error: getGoogleErrorMessage(metaResp.data, 'Could not access Google Sheet.'),
+    };
+  }
+  const existingTitles = new Set<string>(
+    Array.isArray(metaResp.data.sheets)
+      ? (metaResp.data.sheets as Array<{ properties?: { title?: string } }>).map((s) =>
+          String(s.properties?.title || ''),
+        )
+      : [],
+  );
+  const toCreate = [...byTab.keys()].filter((t) => !existingTitles.has(t));
+  if (toCreate.length > 0) {
+    const addResp = await googleSheetsFetch(
+      googleToken,
+      `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}:batchUpdate`,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          requests: toCreate.map((title) => ({
+            addSheet: { properties: { title, gridProperties: { frozenRowCount: 1 } } },
+          })),
+        }),
+      },
+    );
+    if (!addResp.ok) {
+      return {
+        ok: false,
+        authExpired: addResp.status === 401,
+        error: getGoogleErrorMessage(addResp.data, 'Could not create semester tab.'),
+      };
+    }
+  }
+
+  for (const [tabName, tabRecords] of byTab.entries()) {
+    const readRange = encodeURIComponent(`${escapeSheetTitle(tabName)}!A1:O`);
+    const existingResp = await googleSheetsFetch(
+      googleToken,
+      `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${readRange}?valueRenderOption=FORMULA`,
+    );
+    if (!existingResp.ok) {
+      return {
+        ok: false,
+        authExpired: existingResp.status === 401,
+        error: getGoogleErrorMessage(existingResp.data, `Could not read tab "${tabName}".`),
+      };
+    }
+    const existingRows = Array.isArray(existingResp.data.values)
+      ? (existingResp.data.values as string[][])
+      : [];
+    const headerRow = existingRows[0] || [];
+    if (headerRow.length < HEADERS.length || headerRow[14] !== 'Application PDF') {
+      const hdrRange = encodeURIComponent(`${escapeSheetTitle(tabName)}!A1:O1`);
+      await googleSheetsFetch(
+        googleToken,
+        `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${hdrRange}?valueInputOption=USER_ENTERED`,
+        { method: 'PUT', body: JSON.stringify({ values: [HEADERS] }) },
+      );
+    }
+
+    const rowIndexByKey = new Map<string, number>();
+    const rowIndexByStudentId = new Map<string, number[]>();
+    const existingPdfByRow = new Map<number, string>();
+    for (let i = 1; i < existingRows.length; i++) {
+      const row = existingRows[i] || [];
+      const rowNum = i + 1;
+      const pdate = String(row[1] || '').trim();
+      const sid = String(row[2] || '').trim().toUpperCase();
+      if (pdate && sid) rowIndexByKey.set(`${pdate}|${sid}`, rowNum);
+      if (sid) {
+        const list = rowIndexByStudentId.get(sid) || [];
+        list.push(rowNum);
+        rowIndexByStudentId.set(sid, list);
+      }
+      const pdfVal = String(row[14] || '').trim();
+      if (pdfVal) existingPdfByRow.set(rowNum, pdfVal);
+    }
+
+    const updates: Array<{ range: string; values: string[][] }> = [];
+    const appends: string[][] = [];
+    for (const rec of tabRecords) {
+      const sid = rec.studentId.toUpperCase();
+      const exactRow = rowIndexByKey.get(`${rec.pdate}|${sid}`);
+      const sidMatches = rowIndexByStudentId.get(sid) || [];
+      const targetRow = exactRow || (sidMatches.length === 1 ? sidMatches[0] : undefined);
+      const rowValues = recordToSheetRow(rec);
+      if (targetRow) {
+        const existingDriveUrl = extractDriveUrlFromCell(existingPdfByRow.get(targetRow) || '');
+        if (!rec.applicationFileUrl && existingDriveUrl) {
+          const safeUrl = existingDriveUrl.replace(/"/g, '%22');
+          const safeLabel = buildSheetPdfLinkLabel(
+            rec.studentId,
+            rec.semesterName || DEFAULT_SEMESTER_NAME,
+          )
+            .replace(/[\r\n\0-\x1f\x7f]/g, ' ')
+            .replace(/"/g, '""')
+            .trim();
+          rowValues[14] = `=HYPERLINK("${safeUrl}","${safeLabel}")`;
+        }
+        updates.push({
+          range: `${escapeSheetTitle(tabName)}!A${targetRow}:O${targetRow}`,
+          values: [rowValues],
+        });
+      } else {
+        appends.push(rowValues);
+      }
+    }
+
+    if (updates.length > 0) {
+      const batchResp = await googleSheetsFetch(
+        googleToken,
+        `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values:batchUpdate`,
+        {
+          method: 'POST',
+          body: JSON.stringify({ valueInputOption: 'USER_ENTERED', data: updates }),
+        },
+      );
+      if (!batchResp.ok) {
+        return {
+          ok: false,
+          authExpired: batchResp.status === 401,
+          error: getGoogleErrorMessage(batchResp.data, `Failed to update tab "${tabName}".`),
+        };
+      }
+    }
+    if (appends.length > 0) {
+      const appendRange = encodeURIComponent(`${escapeSheetTitle(tabName)}!A:O`);
+      const appendResp = await googleSheetsFetch(
+        googleToken,
+        `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${appendRange}:append?valueInputOption=USER_ENTERED&insertDataOption=INSERT_ROWS`,
+        { method: 'POST', body: JSON.stringify({ values: appends }) },
+      );
+      if (!appendResp.ok) {
+        return {
+          ok: false,
+          authExpired: appendResp.status === 401,
+          error: getGoogleErrorMessage(appendResp.data, `Failed to append to tab "${tabName}".`),
+        };
+      }
+    }
+  }
+
+  const syncedAt = formatDhakaTimestamp();
+  const syncedIds = new Set(records.map((r) => r.id));
+  await withLock(() => {
+    const store = readStore();
+    for (const r of store.records) {
+      if (syncedIds.has(r.id)) r.sheetSynced = true;
+    }
+    store.sheetSettings.lastSyncedAt = syncedAt;
+    writeStore(store);
+  });
+  return { ok: true };
 }
 
 async function googleSheetsFetch(
@@ -1456,18 +1666,51 @@ async function startServer() {
 
       const snapshotAfter = readStore();
       let finalRecord = updated;
+      let sheetSynced = false;
+      let sheetSyncError: string | undefined;
       if (isValidAppsScriptWebhookUrl(snapshotAfter.sheetSettings.webhookUrl || '')) {
         const hookRes = await syncRecordsViaWebhook([updated], updated.semesterName);
         if (hookRes.ok) {
+          sheetSynced = true;
           finalRecord =
             readStore().records.find((r) => r.id === updated.id) || {
               ...updated,
               sheetSynced: true,
             };
+          if (hookRes.driveError) sheetSyncError = hookRes.driveError;
+        } else {
+          sheetSyncError = hookRes.error;
+        }
+      }
+      if (!sheetSynced && googleToken && !googleAuthExpired) {
+        const directRes = await syncRecordsDirectToSheetsApi(
+          googleToken,
+          snapshotAfter.sheetSettings.spreadsheetId || DEFAULT_SHEET_ID,
+          [finalRecord],
+          finalRecord.semesterName || snapshotAfter.sheetSettings.sheetName || DEFAULT_SHEET_NAME,
+        );
+        if (directRes.ok) {
+          sheetSynced = true;
+          finalRecord =
+            readStore().records.find((r) => r.id === updated.id) || {
+              ...finalRecord,
+              sheetSynced: true,
+            };
+        } else if (directRes.authExpired) {
+          googleAuthExpired = true;
+        } else if (directRes.error) {
+          sheetSyncError = directRes.error;
         }
       }
 
-      res.json({ ok: true, record: finalRecord, emailDelivery, googleAuthExpired });
+      res.json({
+        ok: true,
+        record: finalRecord,
+        emailDelivery,
+        googleAuthExpired,
+        sheetSynced,
+        sheetSyncError,
+      });
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Action failed.';
       res.status(404).json({ error: msg });
@@ -1520,11 +1763,22 @@ async function startServer() {
       }
     }
 
-    if (
-      updatedRecords.length > 0 &&
-      isValidAppsScriptWebhookUrl(readStore().sheetSettings.webhookUrl || '')
-    ) {
-      await syncRecordsViaWebhook(updatedRecords);
+    if (updatedRecords.length > 0) {
+      const snap = readStore();
+      let synced = false;
+      if (isValidAppsScriptWebhookUrl(snap.sheetSettings.webhookUrl || '')) {
+        const hookRes = await syncRecordsViaWebhook(updatedRecords);
+        synced = hookRes.ok;
+      }
+      if (!synced && googleToken && !googleAuthExpired) {
+        const directRes = await syncRecordsDirectToSheetsApi(
+          googleToken,
+          snap.sheetSettings.spreadsheetId || DEFAULT_SHEET_ID,
+          updatedRecords,
+          snap.sheetSettings.sheetName || DEFAULT_SHEET_NAME,
+        );
+        if (directRes.authExpired) googleAuthExpired = true;
+      }
     }
 
     res.json({
@@ -1606,11 +1860,42 @@ async function startServer() {
         };
       });
 
+    let sheetSynced = false;
+    let sheetSyncError: string | undefined;
     if (isValidAppsScriptWebhookUrl(webhookUrl)) {
-      await syncRecordsViaWebhook([updatedRecord], updatedRecord.semesterName || sheetName);
+      const hookRes = await syncRecordsViaWebhook(
+        [updatedRecord],
+        updatedRecord.semesterName || sheetName,
+      );
+      sheetSynced = hookRes.ok;
+      if (!hookRes.ok) sheetSyncError = hookRes.error;
+      else if (hookRes.driveError) sheetSyncError = hookRes.driveError;
+    }
+    if (!sheetSynced && googleToken && !googleAuthExpired) {
+      const directRes = await syncRecordsDirectToSheetsApi(
+        googleToken,
+        spreadsheetId,
+        [updatedRecord],
+        updatedRecord.semesterName || sheetName,
+      );
+      if (directRes.ok) {
+        sheetSynced = true;
+      } else if (directRes.authExpired) {
+        googleAuthExpired = true;
+      } else if (directRes.error) {
+        sheetSyncError = directRes.error;
+      }
     }
 
-    res.json({ ok: true, deliveryStatus, googleAuthExpired, gmailError, entry: logged });
+    res.json({
+      ok: true,
+      deliveryStatus,
+      googleAuthExpired,
+      gmailError,
+      sheetSynced,
+      sheetSyncError,
+      entry: logged,
+    });
   });
 
   app.post('/api/admin/sheet-settings', requireAdmin, async (req, res) => {
@@ -1828,13 +2113,31 @@ async function startServer() {
         return rec;
       });
       const snapshot = readStore();
+      const googleToken = getGoogleToken(req);
       let finalRecord = updated;
+      let synced = false;
       if (isValidAppsScriptWebhookUrl(snapshot.sheetSettings.webhookUrl || '')) {
         const hookRes = await syncRecordsViaWebhook([updated], updated.semesterName);
         if (hookRes.ok) {
+          synced = true;
           finalRecord =
             readStore().records.find((r) => r.id === updated.id) || {
               ...updated,
+              sheetSynced: true,
+            };
+        }
+      }
+      if (!synced && googleToken) {
+        const directRes = await syncRecordsDirectToSheetsApi(
+          googleToken,
+          snapshot.sheetSettings.spreadsheetId || DEFAULT_SHEET_ID,
+          [finalRecord],
+          finalRecord.semesterName || snapshot.sheetSettings.sheetName || DEFAULT_SHEET_NAME,
+        );
+        if (directRes.ok) {
+          finalRecord =
+            readStore().records.find((r) => r.id === updated.id) || {
+              ...finalRecord,
               sheetSynced: true,
             };
         }
