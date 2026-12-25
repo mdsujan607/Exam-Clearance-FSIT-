@@ -185,6 +185,33 @@ function doPost(e) {
         driveError: driveError || undefined
       })).setMimeType(ContentService.MimeType.JSON);
     }
+    if (payload.action === 'list') {
+      var allSheets = ss.getSheets();
+      var exportedTabs = [];
+      var exportedRows = [];
+      for (var si = 0; si < allSheets.length; si++) {
+        var sheetObj = allSheets[si];
+        var sName = sheetObj.getName();
+        exportedTabs.push(sName);
+        var sLastRow = sheetObj.getLastRow();
+        if (sLastRow < 2) continue;
+        var sVals = sheetObj.getRange(2, 1, sLastRow - 1, 15).getDisplayValues();
+        var sForms = sheetObj.getRange(2, 15, sLastRow - 1, 1).getFormulas();
+        for (var ri = 0; ri < sVals.length; ri++) {
+          exportedRows.push({
+            tabName: sName,
+            values: sVals[ri],
+            pdfFormula: (sForms[ri] && sForms[ri][0]) || ''
+          });
+        }
+      }
+      return ContentService.createTextOutput(JSON.stringify({
+        ok: true,
+        version: 3,
+        tabs: exportedTabs,
+        rows: exportedRows
+      })).setMimeType(ContentService.MimeType.JSON);
+    }
     var records = Array.isArray(payload.records) ? payload.records : [];
     var grouped = {};
     for (var j = 0; j < records.length; j++) {

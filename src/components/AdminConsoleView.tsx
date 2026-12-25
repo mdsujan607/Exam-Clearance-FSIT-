@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import type { User } from 'firebase/auth';
 import {
   Search,
@@ -90,6 +90,8 @@ export function AdminConsoleView({
   const [editingSemesterRecord, setEditingSemesterRecord] = useState<PermissionRecord | null>(null);
   const [recordSemesterDraft, setRecordSemesterDraft] = useState('');
   const [savingRecordSemester, setSavingRecordSemester] = useState(false);
+  const [syncingBothWays, setSyncingBothWays] = useState(false);
+  const autoTwoWayKeyRef = useRef<string | null>(null);
 
   useEffect(() => {
     const unsubscribe = initGoogleAuth(
@@ -203,6 +205,90 @@ export function AdminConsoleView({
     },
     [token, onUnauthorized, onSemesterUpdated],
   );
+
+  const runTwoWaySync = useCallback(
+    async (options?: { silent?: boolean; tok?: string | null }) => {
+      if (!token) return;
+      const gTok = options?.tok !== undefined ? options.tok : googleToken;
+      setSyncingBothWays(true);
+      try {
+        const headers: Record<string, string> = {
+          Authorization: `Bearer ${token}`,
+        };
+        if (gTok) {
+          headers['X-Google-Token'] = gTok;
+        }
+        const res = await fetch('/api/admin/sheets/sync-both', {
+          method: 'POST',
+          headers,
+        });
+        if (res.status === 401) {
+          onUnauthorized();
+          return;
+        }
+        if (!res.ok) {
+          if (!options?.silent) {
+            setStatusMessage({
+              text: 'Unable to complete two-way sync with Google Sheet.',
+              tone: 'err',
+            });
+          }
+          return;
+        }
+        const data = (await res.json()) as {
+          ok?: boolean;
+          pullSource?: string;
+          imported?: number;
+          updated?: number;
+          pushed?: number;
+          totalRecords?: number;
+          pushError?: string;
+          googleAuthExpired?: boolean;
+        };
+        const importedCount = data.imported ?? 0;
+        const pushedCount = data.pushed ?? 0;
+        if (data.googleAuthExpired && !options?.silent) {
+          handleGoogleTokenExpired('Your Google session expired. Reconnect to sync both ways.');
+        } else if (importedCount > 0 || pushedCount > 0) {
+          const parts: string[] = [];
+          if (importedCount > 0) parts.push(`${importedCount} restored from Google Sheet`);
+          if (pushedCount > 0) parts.push(`${pushedCount} pushed to Google Sheet`);
+          setStatusMessage({
+            text: `Two-way sync complete: ${parts.join(', ')}.`,
+            tone: data.pushError ? 'err' : 'ok',
+          });
+        } else if (!options?.silent) {
+          setStatusMessage({
+            text:
+              data.pullSource && data.pullSource !== 'none'
+                ? 'System and Google Sheet are synced both ways.'
+                : 'Records refreshed. Connect Google above to restore rows from Google Sheet automatically.',
+            tone: data.pushError ? 'err' : 'ok',
+          });
+        }
+        await fetchRecords(query);
+      } catch {
+        if (!options?.silent) {
+          setStatusMessage({
+            text: 'Network error during two-way Google Sheet sync.',
+            tone: 'err',
+          });
+        }
+      } finally {
+        setSyncingBothWays(false);
+      }
+    },
+    [token, googleToken, onUnauthorized, handleGoogleTokenExpired, fetchRecords, query],
+  );
+
+  // Automatically restore & sync both ways whenever Admin opens console or Google connects
+  useEffect(() => {
+    if (!token || isCheckingGoogleAuth) return;
+    const syncKey = `${token.slice(0, 12)}|${googleToken ? 'g1' : 'g0'}`;
+    if (autoTwoWayKeyRef.current === syncKey) return;
+    autoTwoWayKeyRef.current = syncKey;
+    void runTwoWaySync({ silent: true, tok: googleToken });
+  }, [token, googleToken, isCheckingGoogleAuth, runTwoWaySync]);
 
   const semesterButtons = useMemo(() => {
     const list = dashboard?.semesterOptions;
@@ -978,12 +1064,13 @@ export function AdminConsoleView({
           </button>
           <button
             type="button"
-            onClick={() => void fetchRecords(query)}
-            disabled={loadingData}
+            onClick={() => void runTwoWaySync({ silent: false })}
+            disabled={loadingData || syncingBothWays}
+            title="Sync both ways between this system and Google Sheet/Drive"
             className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap shrink-0"
           >
-            <RefreshCw className={`h-3.5 w-3.5 ${loadingData ? 'animate-spin' : ''}`} />
-            Refresh
+            <RefreshCw className={`h-3.5 w-3.5 ${loadingData || syncingBothWays ? 'animate-spin' : ''}`} />
+            {syncingBothWays ? 'Syncing…' : 'Sync & Refresh'}
           </button>
           <button
             type="button"

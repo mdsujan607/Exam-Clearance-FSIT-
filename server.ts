@@ -166,9 +166,29 @@ function extractDriveUrlFromCell(raw: unknown): string {
   const text = String(raw ?? '').trim();
   if (!text) return '';
   if (isValidGoogleDriveUrl(raw as string)) return text;
-  const match = text.match(/^=HYPERLINK\(\s*"([^"]+)"/i);
+  const match = text.match(/^=HYPERLINK\(\s*"([^"]+)"\s*[,;]/i) || text.match(/^=HYPERLINK\(\s*"([^"]+)"/i);
   if (match && match[1] && isValidGoogleDriveUrl(match[1])) {
     return match[1].trim();
+  }
+  return '';
+}
+
+function extractDriveFileIdFromUrl(url: string): string {
+  const text = String(url || '').trim();
+  if (!text) return '';
+  const fileMatch = text.match(/\/file\/d\/([a-zA-Z0-9_-]+)/);
+  if (fileMatch && fileMatch[1]) return fileMatch[1];
+  const openMatch = text.match(/[?&]id=([a-zA-Z0-9_-]+)/);
+  if (openMatch && openMatch[1]) return openMatch[1];
+  return '';
+}
+
+function extractHyperlinkLabelFromCell(raw: unknown): string {
+  const text = String(raw ?? '').trim();
+  if (!text) return '';
+  const match = text.match(/^=HYPERLINK\(\s*"[^"]+"\s*[,;]\s*"((?:""|[^"])*)"\s*\)/i);
+  if (match && match[1]) {
+    return match[1].replace(/""/g, '"').trim();
   }
   return '';
 }
@@ -1061,6 +1081,338 @@ async function syncRecordsDirectToSheetsApi(
     writeStore(store);
   });
   return { ok: true };
+}
+
+interface RawSheetRowEntry {
+  tabName: string;
+  values: string[];
+  pdfFormula?: string;
+}
+
+async function mergeSheetRowsIntoStore(
+  entries: RawSheetRowEntry[],
+  meta?: { spreadsheetId?: string; sheetName?: string },
+): Promise<{ imported: number; updated: number; totalRecords: number; lastSyncedAt: string }> {
+  return withLock(() => {
+    const store = readStore();
+    let imported = 0;
+    let updated = 0;
+
+    for (const entry of entries) {
+      const row = entry.values || [];
+      const pdate = String(row[1] || '').trim();
+      const studentId = String(row[2] || '').trim().toUpperCase();
+      if (!pdate || !studentId) continue;
+
+      const deptRaw = String(row[3] || '').trim() as DeptCode;
+      const dept: DeptCode = DEPTS.includes(deptRaw) ? deptRaw : 'CSE';
+      const statusRaw = String(row[9] || '').trim();
+      const payRaw = String(row[11] || '').trim();
+      const semesterFromRow = String(row[13] || '').trim();
+      const fallbackSem =
+        entry.tabName && entry.tabName !== DEFAULT_SHEET_NAME
+          ? entry.tabName.replace(/\(([^)]+)\)/g, '[$1]')
+          : '';
+      const resolvedSemester = semesterFromRow || fallbackSem;
+
+      const formulaCell = String(entry.pdfFormula || '').trim();
+      const displayPdfCell = String(row[14] || '').trim();
+      const extractedUrl =
+        extractDriveUrlFromCell(formulaCell) || extractDriveUrlFromCell(displayPdfCell);
+      const extractedDriveFileId = extractDriveFileIdFromUrl(extractedUrl);
+      const extractedLabel =
+        extractHyperlinkLabelFromCell(formulaCell) ||
+        (!isValidGoogleDriveUrl(displayPdfCell) ? displayPdfCell : '');
+      const normalizedFileName = extractedLabel
+        ? sanitizePdfFilename(
+            extractedLabel.toLowerCase().endsWith('.pdf')
+              ? extractedLabel
+              : `${extractedLabel}.pdf`,
+          )
+        : '';
+
+      const sidMatches = store.records.filter(
+        (r) => r.studentId.toUpperCase() === studentId,
+      );
+      const hasMultipleDatesInSheet = entries.some((e) => {
+        const er = e.values || [];
+        return (
+          String(er[2] || '').trim().toUpperCase() === studentId &&
+          String(er[1] || '').trim() !== pdate
+        );
+      });
+      const existing =
+        store.records.find(
+          (r) => r.pdate === pdate && r.studentId.toUpperCase() === studentId,
+        ) || (sidMatches.length === 1 && !hasMultipleDatesInSheet ? sidMatches[0] : undefined);
+
+      if (existing) {
+        if (extractedUrl && !existing.applicationFileUrl) {
+          existing.applicationFileUrl = extractedUrl;
+        }
+        if (extractedDriveFileId && !existing.applicationDriveFileId) {
+          existing.applicationDriveFileId = extractedDriveFileId;
+        }
+        if (normalizedFileName && !existing.applicationFileName) {
+          existing.applicationFileName = normalizedFileName;
+        }
+        if (existing.sheetSynced) {
+          existing.timestamp = String(row[0] || existing.timestamp).trim();
+          existing.pdate = pdate || existing.pdate;
+          existing.dept = dept;
+          existing.phone = String(row[4] || existing.phone).trim();
+          existing.guardian = String(row[5] || existing.guardian).trim();
+          existing.due = String(row[6] || existing.due).trim();
+          existing.dueDate = String(row[7] || existing.dueDate).trim();
+          existing.email = String(row[8] || existing.email).trim().toLowerCase();
+          existing.status = statusRaw === 'Approved' ? 'Approved' : 'Pending';
+          existing.approved = String(row[10] || '').trim();
+          existing.pay = payRaw === 'Paid' ? 'Paid' : 'Due';
+          existing.remind = String(row[12] || '').trim();
+          if (resolvedSemester) existing.semesterName = resolvedSemester;
+          if (extractedUrl) existing.applicationFileUrl = extractedUrl;
+          if (extractedDriveFileId) existing.applicationDriveFileId = extractedDriveFileId;
+          if (normalizedFileName) existing.applicationFileName = normalizedFileName;
+          updated += 1;
+        }
+      } else {
+        const nextRow =
+          store.records.reduce((max, r) => (r.row > max ? r.row : max), 1) + 1;
+        store.records.push({
+          id: crypto.randomUUID(),
+          row: nextRow,
+          timestamp: String(row[0] || formatDhakaTimestamp()).trim(),
+          pdate,
+          studentId,
+          dept,
+          phone: String(row[4] || '').trim(),
+          guardian: String(row[5] || '').trim(),
+          due: String(row[6] || '0').trim(),
+          dueDate: String(row[7] || '').trim(),
+          email: String(row[8] || '').trim().toLowerCase(),
+          status: statusRaw === 'Approved' ? 'Approved' : 'Pending',
+          approved: String(row[10] || '').trim(),
+          pay: payRaw === 'Paid' ? 'Paid' : 'Due',
+          remind: String(row[12] || '').trim(),
+          semesterName: resolvedSemester,
+          ...(extractedUrl ? { applicationFileUrl: extractedUrl } : {}),
+          ...(extractedDriveFileId ? { applicationDriveFileId: extractedDriveFileId } : {}),
+          ...(normalizedFileName ? { applicationFileName: normalizedFileName } : {}),
+          sheetSynced: true,
+        });
+        imported += 1;
+      }
+    }
+
+    const syncedAt = formatDhakaTimestamp();
+    store.sheetSettings = {
+      ...store.sheetSettings,
+      ...(meta?.spreadsheetId
+        ? {
+            spreadsheetId: meta.spreadsheetId,
+            spreadsheetUrl: `https://docs.google.com/spreadsheets/d/${meta.spreadsheetId}/edit`,
+          }
+        : {}),
+      ...(meta?.sheetName ? { sheetName: meta.sheetName } : {}),
+      lastSyncedAt: syncedAt,
+    };
+    writeStore(store);
+    return { imported, updated, totalRecords: store.records.length, lastSyncedAt: syncedAt };
+  });
+}
+
+async function importAllTabsFromSheetsApi(
+  googleToken: string,
+  spreadsheetId: string,
+  preferredTab?: string,
+): Promise<{
+  ok: boolean;
+  imported: number;
+  updated: number;
+  totalRecords: number;
+  tabsRead: string[];
+  lastSyncedAt?: string;
+  error?: string;
+  status?: number;
+  authExpired?: boolean;
+}> {
+  const metaResp = await googleSheetsFetch(
+    googleToken,
+    `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}?fields=sheets.properties.title`,
+  );
+  if (!metaResp.ok) {
+    return {
+      ok: false,
+      imported: 0,
+      updated: 0,
+      totalRecords: readStore().records.length,
+      tabsRead: [],
+      status: metaResp.status,
+      authExpired: metaResp.status === 401,
+      error: getGoogleErrorMessage(metaResp.data, 'Unable to read tabs from Google Sheet.'),
+    };
+  }
+  const sheetList = Array.isArray(metaResp.data.sheets)
+    ? (metaResp.data.sheets as Array<{ properties?: { title?: string } }>)
+    : [];
+  const tabNames = sheetList
+    .map((s) => String(s?.properties?.title || '').trim())
+    .filter(Boolean);
+  if (tabNames.length === 0) {
+    return {
+      ok: true,
+      imported: 0,
+      updated: 0,
+      totalRecords: readStore().records.length,
+      tabsRead: [],
+    };
+  }
+
+  const displayRanges = tabNames
+    .map((t) => `ranges=${encodeURIComponent(`${escapeSheetTitle(t)}!A2:O`)}`)
+    .join('&');
+  const formulaRanges = tabNames
+    .map((t) => `ranges=${encodeURIComponent(`${escapeSheetTitle(t)}!O2:O`)}`)
+    .join('&');
+
+  const [displayResp, formulaResp] = await Promise.all([
+    googleSheetsFetch(
+      googleToken,
+      `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values:batchGet?${displayRanges}&valueRenderOption=FORMATTED_VALUE`,
+    ),
+    googleSheetsFetch(
+      googleToken,
+      `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values:batchGet?${formulaRanges}&valueRenderOption=FORMULA`,
+    ),
+  ]);
+
+  if (!displayResp.ok) {
+    return {
+      ok: false,
+      imported: 0,
+      updated: 0,
+      totalRecords: readStore().records.length,
+      tabsRead: tabNames,
+      status: displayResp.status,
+      authExpired: displayResp.status === 401,
+      error: getGoogleErrorMessage(displayResp.data, 'Unable to read rows from Google Sheet.'),
+    };
+  }
+
+  const displayRangesData = Array.isArray(displayResp.data.valueRanges)
+    ? (displayResp.data.valueRanges as Array<{ values?: string[][] }>)
+    : [];
+  const formulaRangesData =
+    formulaResp.ok && Array.isArray(formulaResp.data.valueRanges)
+      ? (formulaResp.data.valueRanges as Array<{ values?: string[][] }>)
+      : [];
+
+  const entries: RawSheetRowEntry[] = [];
+  for (let t = 0; t < tabNames.length; t++) {
+    const tab = tabNames[t];
+    const dRows = Array.isArray(displayRangesData[t]?.values)
+      ? displayRangesData[t]!.values!
+      : [];
+    const fRows = Array.isArray(formulaRangesData[t]?.values)
+      ? formulaRangesData[t]!.values!
+      : [];
+    for (let i = 0; i < dRows.length; i++) {
+      const vals = Array.isArray(dRows[i]) ? dRows[i].map((v) => String(v ?? '')) : [];
+      const fCell = fRows[i] && fRows[i][0] != null ? String(fRows[i][0]) : '';
+      entries.push({ tabName: tab, values: vals, pdfFormula: fCell });
+    }
+  }
+
+  const summary = await mergeSheetRowsIntoStore(entries, {
+    spreadsheetId,
+    ...(preferredTab ? { sheetName: preferredTab } : {}),
+  });
+
+  return {
+    ok: true,
+    ...summary,
+    tabsRead: tabNames,
+  };
+}
+
+async function pullRecordsViaWebhook(): Promise<{
+  supported: boolean;
+  ok: boolean;
+  imported: number;
+  updated: number;
+  totalRecords: number;
+  tabsRead: string[];
+}> {
+  const snapshot = readStore();
+  const webhookUrl = snapshot.sheetSettings.webhookUrl || '';
+  if (!isValidAppsScriptWebhookUrl(webhookUrl)) {
+    return {
+      supported: false,
+      ok: false,
+      imported: 0,
+      updated: 0,
+      totalRecords: snapshot.records.length,
+      tabsRead: [],
+    };
+  }
+  try {
+    const resp = await fetch(webhookUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify({
+        action: 'list',
+        spreadsheetId: snapshot.sheetSettings.spreadsheetId || DEFAULT_SHEET_ID,
+      }),
+      redirect: 'follow',
+      signal: AbortSignal.timeout(20000),
+    });
+    if (!resp.ok) {
+      return {
+        supported: false,
+        ok: false,
+        imported: 0,
+        updated: 0,
+        totalRecords: snapshot.records.length,
+        tabsRead: [],
+      };
+    }
+    const parsed = (await resp.json()) as {
+      ok?: boolean;
+      tabs?: string[];
+      rows?: Array<{ tabName?: string; values?: string[]; pdfFormula?: string }>;
+    };
+    if (!parsed?.ok || !Array.isArray(parsed.rows)) {
+      return {
+        supported: false,
+        ok: false,
+        imported: 0,
+        updated: 0,
+        totalRecords: snapshot.records.length,
+        tabsRead: [],
+      };
+    }
+    const entries: RawSheetRowEntry[] = parsed.rows.map((r) => ({
+      tabName: String(r?.tabName || ''),
+      values: Array.isArray(r?.values) ? r.values.map((v) => String(v ?? '')) : [],
+      pdfFormula: typeof r?.pdfFormula === 'string' ? r.pdfFormula : '',
+    }));
+    const summary = await mergeSheetRowsIntoStore(entries);
+    return {
+      supported: true,
+      ok: true,
+      ...summary,
+      tabsRead: Array.isArray(parsed.tabs) ? parsed.tabs : [],
+    };
+  } catch {
+    return {
+      supported: false,
+      ok: false,
+      imported: 0,
+      updated: 0,
+      totalRecords: snapshot.records.length,
+      tabsRead: [],
+    };
+  }
 }
 
 async function googleSheetsFetch(
@@ -2849,114 +3201,127 @@ async function startServer() {
       return;
     }
 
-    const readRange = encodeURIComponent(`${escapeSheetTitle(tabName)}!A2:O`);
-    const readResp = await googleSheetsFetch(
-      googleToken,
-      `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${readRange}?valueRenderOption=FORMULA`,
-    );
-
-    if (!readResp.ok) {
-      res.status(readResp.status).json({
-        error: getGoogleErrorMessage(readResp.data, 'Unable to read rows from Google Sheet.'),
-        googleAuthExpired: readResp.status === 401,
+    const result = await importAllTabsFromSheetsApi(googleToken, spreadsheetId, tabName);
+    if (!result.ok) {
+      res.status(result.status || 502).json({
+        error: result.error || 'Unable to read rows from Google Sheet.',
+        googleAuthExpired: Boolean(result.authExpired),
       });
       return;
     }
 
-    const rows = Array.isArray(readResp.data.values)
-      ? (readResp.data.values as string[][])
-      : [];
+    res.json({
+      ok: true,
+      imported: result.imported,
+      updated: result.updated,
+      totalRecords: result.totalRecords,
+      tabsRead: result.tabsRead,
+      lastSyncedAt: result.lastSyncedAt,
+    });
+  });
 
-    const summary = await withLock(() => {
-      const store = readStore();
-      let imported = 0;
-      let updated = 0;
+  app.post('/api/admin/sheets/sync-both', requireAdmin, async (req, res) => {
+    const googleToken = getGoogleToken(req);
+    const snapshot = readStore();
+    const spreadsheetId = parseSpreadsheetId(
+      snapshot.sheetSettings.spreadsheetId || DEFAULT_SHEET_ID,
+    );
 
-      for (let i = 0; i < rows.length; i++) {
-        const row = rows[i] || [];
-        const pdate = String(row[1] || '').trim();
-        const studentId = String(row[2] || '').trim().toUpperCase();
-        if (!pdate || !studentId) continue;
+    let imported = 0;
+    let updated = 0;
+    let tabsRead: string[] = [];
+    let pullSource: 'sheets-api' | 'webhook' | 'none' = 'none';
+    let lastSyncedAt: string | undefined;
+    let googleAuthExpired = false;
 
-        const deptRaw = String(row[3] || '').trim() as DeptCode;
-        const dept: DeptCode = DEPTS.includes(deptRaw) ? deptRaw : 'CSE';
-        const statusRaw = String(row[9] || '').trim();
-        const payRaw = String(row[11] || '').trim();
+    // 1. Pull ALL rows from Google Sheet into the live system
+    if (googleToken && spreadsheetId) {
+      const pullRes = await importAllTabsFromSheetsApi(googleToken, spreadsheetId);
+      if (pullRes.ok) {
+        imported = pullRes.imported;
+        updated = pullRes.updated;
+        tabsRead = pullRes.tabsRead;
+        lastSyncedAt = pullRes.lastSyncedAt;
+        pullSource = 'sheets-api';
+      } else if (pullRes.authExpired) {
+        googleAuthExpired = true;
+      }
+    }
 
-        const existing = store.records.find(
-          (r) => r.pdate === pdate && r.studentId.toUpperCase() === studentId,
+    if (pullSource === 'none') {
+      const hookPull = await pullRecordsViaWebhook();
+      if (hookPull.supported && hookPull.ok) {
+        imported = hookPull.imported;
+        updated = hookPull.updated;
+        tabsRead = hookPull.tabsRead;
+        pullSource = 'webhook';
+      }
+    }
+
+    // 2. Push any unsynced system records out to Google Sheet & Drive
+    const afterPull = readStore();
+    const unsynced = afterPull.records.filter((r) => !r.sheetSynced);
+    let pushed = 0;
+    let pushError: string | undefined;
+
+    if (unsynced.length > 0) {
+      if (isValidAppsScriptWebhookUrl(afterPull.sheetSettings.webhookUrl || '')) {
+        const pushRes = await syncRecordsViaWebhook(
+          unsynced,
+          afterPull.sheetSettings.semesterName ||
+            afterPull.sheetSettings.sheetName ||
+            DEFAULT_SHEET_NAME,
+          { attachMissingPdfs: true },
         );
-
-        if (existing) {
-          existing.timestamp = String(row[0] || existing.timestamp).trim();
-          existing.dept = dept;
-          existing.phone = String(row[4] || existing.phone).trim();
-          existing.guardian = String(row[5] || existing.guardian).trim();
-          existing.due = String(row[6] || existing.due).trim();
-          existing.dueDate = String(row[7] || existing.dueDate).trim();
-          existing.email = String(row[8] || existing.email).trim().toLowerCase();
-          existing.status = statusRaw === 'Approved' ? 'Approved' : 'Pending';
-          existing.approved = String(row[10] || '').trim();
-          existing.pay = payRaw === 'Paid' ? 'Paid' : 'Due';
-          existing.remind = String(row[12] || '').trim();
-          existing.semesterName = String(row[13] || existing.semesterName || '').trim();
-          if (row[14]) {
-            const pdfCell = String(row[14]).trim();
-            const extractedUrl = extractDriveUrlFromCell(pdfCell);
-            if (extractedUrl) {
-              existing.applicationFileUrl = extractedUrl;
-            } else {
-              existing.applicationFileName = sanitizePdfFilename(pdfCell);
-            }
-          }
-          existing.sheetSynced = true;
-          updated += 1;
+        if (pushRes.ok) {
+          pushed = unsynced.length;
+          if (pushRes.driveError) pushError = pushRes.driveError;
         } else {
-          const nextRow =
-            store.records.reduce((max, r) => (r.row > max ? r.row : max), 1) + 1;
-          const pdfCell = row[14] ? String(row[14]).trim() : '';
-          const extractedUrl = extractDriveUrlFromCell(pdfCell);
-          store.records.push({
-            id: crypto.randomUUID(),
-            row: nextRow,
-            timestamp: String(row[0] || formatDhakaTimestamp()).trim(),
-            pdate,
-            studentId,
-            dept,
-            phone: String(row[4] || '').trim(),
-            guardian: String(row[5] || '').trim(),
-            due: String(row[6] || '0').trim(),
-            dueDate: String(row[7] || '').trim(),
-            email: String(row[8] || '').trim().toLowerCase(),
-            status: statusRaw === 'Approved' ? 'Approved' : 'Pending',
-            approved: String(row[10] || '').trim(),
-            pay: payRaw === 'Paid' ? 'Paid' : 'Due',
-            remind: String(row[12] || '').trim(),
-            semesterName: String(row[13] || '').trim(),
-            ...(extractedUrl
-              ? { applicationFileUrl: extractedUrl }
-              : pdfCell
-                ? { applicationFileName: sanitizePdfFilename(pdfCell) }
-                : {}),
-            sheetSynced: true,
-          });
-          imported += 1;
+          pushError = pushRes.error;
         }
       }
+      if (pushed === 0 && googleToken && spreadsheetId) {
+        const directRes = await syncRecordsDirectToSheetsApi(
+          googleToken,
+          spreadsheetId,
+          unsynced,
+          afterPull.sheetSettings.semesterName ||
+            afterPull.sheetSettings.sheetName ||
+            DEFAULT_SHEET_NAME,
+        );
+        if (directRes.ok) {
+          pushed = unsynced.length;
+          const syncedIds = new Set(unsynced.map((u) => u.id));
+          await withLock(() => {
+            const store = readStore();
+            for (const r of store.records) {
+              if (syncedIds.has(r.id)) r.sheetSynced = true;
+            }
+            store.sheetSettings.lastSyncedAt = formatDhakaTimestamp();
+            writeStore(store);
+          });
+          pushError = undefined;
+        } else if (directRes.authExpired) {
+          googleAuthExpired = true;
+        } else if (!pushError) {
+          pushError = directRes.error;
+        }
+      }
+    }
 
-      const syncedAt = formatDhakaTimestamp();
-      store.sheetSettings = {
-        ...store.sheetSettings,
-        spreadsheetId,
-        spreadsheetUrl: `https://docs.google.com/spreadsheets/d/${spreadsheetId}/edit`,
-        sheetName: tabName,
-        lastSyncedAt: syncedAt,
-      };
-      writeStore(store);
-      return { imported, updated, lastSyncedAt: syncedAt };
+    const finalStore = readStore();
+    res.json({
+      ok: true,
+      pullSource,
+      imported,
+      updated,
+      pushed,
+      totalRecords: finalStore.records.length,
+      tabsRead,
+      lastSyncedAt: lastSyncedAt || finalStore.sheetSettings.lastSyncedAt,
+      googleAuthExpired,
+      pushError,
     });
-
-    res.json({ ok: true, ...summary });
   });
 
   app.get('/api/admin/export.csv', requireAdmin, (_req, res) => {
@@ -3093,6 +3458,16 @@ export class ErrorOverlay extends HTMLElement {}
 
   app.listen(PORT, '0.0.0.0', () => {
     console.log(`FSIT Exam Permission server listening on port ${PORT}`);
+    // Attempt non-blocking restore from Google Sheet on fresh server boot (e.g. Render redeploy)
+    if (readStore().records.length === 0) {
+      void pullRecordsViaWebhook().then((r) => {
+        if (r.supported && r.ok && r.imported > 0) {
+          console.log(
+            `[AutoRestore] Restored ${r.imported} record(s) from Google Sheet (${r.tabsRead.join(', ')}).`,
+          );
+        }
+      });
+    }
   });
 }
 
