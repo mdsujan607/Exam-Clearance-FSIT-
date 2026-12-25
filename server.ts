@@ -13,6 +13,10 @@ import {
   type PermissionRecord,
   type SheetSettings,
 } from './src/types.ts';
+import {
+  buildStudentPaymentEmailBody,
+  buildStudentPaymentEmailSubject,
+} from './src/lib/emailTemplate.ts';
 
 const PORT = Number(process.env.PORT) || 3000;
 const TZ = 'Asia/Dhaka';
@@ -1547,14 +1551,15 @@ function executeReminders(
 
     recordEmail(store, {
       to: rec.email,
-      subject: `Reminder: Due payment date missed - ${rec.studentId}`,
-      body:
-        `Dear Student (${rec.studentId}),\n\n` +
-        `You committed to pay your due amount of ${rec.due} BDT by ${rec.dueDate}, ` +
-        `but our records show it is still unpaid.\n\n` +
-        `Please clear the due amount immediately and contact the FSIT office. ` +
-        `Further one day exam permission may not be granted until the payment is made.\n\n` +
-        `Faculty of Science and Information Technology (FSIT)`,
+      subject: buildStudentPaymentEmailSubject('reminder', {
+        studentId: rec.studentId,
+        due: rec.due,
+      }),
+      body: buildStudentPaymentEmailBody({
+        studentId: rec.studentId,
+        due: rec.due,
+        dueDate: rec.dueDate,
+      }),
       kind: 'reminder',
       studentId: rec.studentId,
     });
@@ -1975,14 +1980,15 @@ async function startServer() {
           rec.approved = formatDhakaTimestamp();
           createdEmail = recordEmail(store, {
             to: rec.email,
-            subject: `Exam Permission APPROVED - ${rec.studentId}`,
-            body:
-              `Dear Student (${rec.studentId}),\n\n` +
-              `Your Exam Permission request (${rec.semesterName || store.sheetSettings.semesterName || DEFAULT_SEMESTER_NAME}) dated ${rec.pdate} has been APPROVED by FSIT.\n\n` +
-              `Due amount: ${rec.due} BDT\n` +
-              `Payment commitment date: ${rec.dueDate}\n\n` +
-              `Please pay the due amount by the committed date.\n\n` +
-              `Office of the Dean, FSIT, DIU`,
+            subject: buildStudentPaymentEmailSubject('approval', {
+              studentId: rec.studentId,
+              due: rec.due,
+            }),
+            body: buildStudentPaymentEmailBody({
+              studentId: rec.studentId,
+              due: rec.due,
+              dueDate: rec.dueDate,
+            }),
             kind: 'approval',
             studentId: rec.studentId,
           });
@@ -2156,8 +2162,8 @@ async function startServer() {
     const targetEmailRaw =
       typeof req.body?.targetEmail === 'string' ? req.body.targetEmail.trim().toLowerCase() : '';
 
-    if (!recordId || !message || message.length > 1000) {
-      res.status(400).json({ error: 'Provide a valid follow-up message (1–1000 characters).' });
+    if (!recordId || !message || message.length > 2000) {
+      res.status(400).json({ error: 'Provide a valid follow-up message (1–2000 characters).' });
       return;
     }
 
@@ -2174,7 +2180,10 @@ async function startServer() {
       return;
     }
 
-    const subject = `SMS Follow-up: Due Payment (${rec.due} BDT) - ${rec.studentId}`;
+    const subject = buildStudentPaymentEmailSubject('followup', {
+      studentId: rec.studentId,
+      due: rec.due,
+    });
     const googleToken = getGoogleToken(req);
     const adminEmail = snapshot.sheetSettings.backupEmail || DEFAULT_BACKUP_EMAIL;
     let deliveryStatus: 'sent' | 'logged' = 'logged';
