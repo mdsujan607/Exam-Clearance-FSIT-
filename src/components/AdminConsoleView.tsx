@@ -1589,7 +1589,7 @@ export function AdminConsoleView({
           aria-labelledby="approve-dialog-title"
           className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4"
         >
-          <div className="w-full max-w-lg rounded-lg border border-slate-200 bg-white p-6 shadow-lg">
+          <div className="w-full max-w-xl rounded-lg border border-slate-200 bg-white p-6 shadow-lg">
             <h2 id="approve-dialog-title" className="text-lg font-bold text-slate-900">
               Approve Student Permission
             </h2>
@@ -1636,22 +1636,24 @@ export function AdminConsoleView({
                 </div>
                 <textarea
                   id="approve-msg"
-                  rows={9}
+                  rows={12}
                   value={approveEmailBody}
                   onChange={(e) => setApproveEmailBody(e.target.value)}
-                  className="mt-1 block w-full rounded-md border border-slate-300 px-3 py-2 text-sm text-slate-900 focus:border-[#1f4e79] focus:outline-2 focus:outline-[#1f4e79]/20"
+                  className="mt-1 block w-full rounded-md border border-slate-300 px-3.5 py-2.5 text-sm leading-relaxed text-slate-900 focus:border-[#1f4e79] focus:outline-2 focus:outline-[#1f4e79]/20"
                 />
               </div>
 
               {googleToken ? (
                 <p className="text-xs text-emerald-700">
-                  Gmail connected ({googleUser?.email || 'office account'}). Choose whether to
-                  update Google Sheet only, or update Sheet and send this email.
+                  Gmail connected ({googleUser?.email || 'office account'}). Click{' '}
+                  <strong>Approved</strong> to update Google Sheet only, or{' '}
+                  <strong>Approve &amp; Send Email</strong> to update Sheet and send this formatted
+                  email.
                 </p>
               ) : (
                 <p className="text-xs text-amber-700">
-                  Sign in with Google to send via Gmail immediately, or use{' '}
-                  <strong>Approve &amp; Update Sheet</strong> without sending email.
+                  Sign in with Google to send via Gmail immediately, or click{' '}
+                  <strong>Approved</strong> to update Google Sheet without sending email.
                 </p>
               )}
             </div>
@@ -1667,16 +1669,17 @@ export function AdminConsoleView({
               </button>
               <button
                 type="button"
+                title="Approve and automatically update Google Sheet without sending email"
                 disabled={busyRecordId === pendingApproveRecord.id}
                 onClick={() =>
                   void executeAction(pendingApproveRecord.id, 'approve', { sendEmail: false })
                 }
-                className="inline-flex items-center gap-1.5 rounded-md border border-[#1f4e79] bg-white px-3.5 py-2 text-xs font-semibold text-[#1f4e79] hover:bg-[#1f4e79]/5 disabled:opacity-60"
+                className="inline-flex items-center gap-1.5 rounded-md border border-[#1f4e79] bg-white px-4 py-2 text-xs font-semibold text-[#1f4e79] hover:bg-[#1f4e79]/5 disabled:opacity-60"
               >
                 <Check className="h-3.5 w-3.5" />
                 {busyRecordId === pendingApproveRecord.id && approveModeBusy === 'sheet-only'
                   ? 'Updating Sheet…'
-                  : 'Approve & Update Sheet'}
+                  : 'Approved'}
               </button>
               <button
                 type="button"
@@ -1688,7 +1691,7 @@ export function AdminConsoleView({
                     targetEmail: approveTargetEmail,
                   })
                 }
-                className="inline-flex items-center gap-1.5 rounded-md bg-[#1f4e79] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#163a5c] disabled:opacity-60"
+                className="inline-flex items-center gap-1.5 rounded-md bg-[#1f4e79] px-4 py-2 text-xs font-semibold text-white hover:bg-[#163a5c] disabled:opacity-60"
               >
                 <Mail className="h-3.5 w-3.5" />
                 {busyRecordId === pendingApproveRecord.id && approveModeBusy === 'with-email'
@@ -1707,7 +1710,7 @@ export function AdminConsoleView({
           aria-labelledby="followup-dialog-title"
           className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4"
         >
-          <div className="w-full max-w-lg rounded-lg border border-slate-200 bg-white p-6 shadow-lg">
+          <div className="w-full max-w-xl rounded-lg border border-slate-200 bg-white p-6 shadow-lg">
             <h2 id="followup-dialog-title" className="text-lg font-bold text-slate-900">
               Send Follow-up SMS via Email
             </h2>
@@ -1747,10 +1750,10 @@ export function AdminConsoleView({
                 </div>
                 <textarea
                   id="followup-msg"
-                  rows={10}
+                  rows={12}
                   value={followupMessage}
                   onChange={(e) => setFollowupMessage(e.target.value)}
-                  className="mt-1 block w-full rounded-md border border-slate-300 px-3 py-2 text-sm text-slate-900 focus:border-[#1f4e79] focus:outline-2 focus:outline-[#1f4e79]/20"
+                  className="mt-1 block w-full rounded-md border border-slate-300 px-3.5 py-2.5 text-sm leading-relaxed text-slate-900 focus:border-[#1f4e79] focus:outline-2 focus:outline-[#1f4e79]/20"
                 />
               </div>
 

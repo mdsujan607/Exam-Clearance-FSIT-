@@ -1446,6 +1446,39 @@ function getGoogleErrorMessage(data: Record<string, unknown>, fallback: string):
   return errObj?.message || fallback;
 }
 
+function escapeHtmlText(value: string): string {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function encodeBase64Mime(value: string): string {
+  const b64 = Buffer.from(value, 'utf8').toString('base64');
+  return b64.replace(/.{1,76}/g, '$&\r\n').trimEnd();
+}
+
+function formatEmailAsDocumentHtml(plainText: string): string {
+  const normalized = plainText.replace(/\r\n/g, '\n').replace(/\r/g, '\n').trim();
+  const paragraphs = normalized
+    .split(/\n{2,}/)
+    .map((block) => {
+      const inner = escapeHtmlText(block).replace(/\n/g, '<br />');
+      return `<p style="margin:0 0 14px 0;padding:0;line-height:1.55;">${inner}</p>`;
+    })
+    .join('\n');
+
+  return (
+    `<!DOCTYPE html><html><head><meta charset="UTF-8" /></head>` +
+    `<body style="margin:0;padding:16px 0;background-color:#ffffff;font-family:Arial,Helvetica,sans-serif;font-size:14px;color:#111827;">` +
+    `<div style="max-width:640px;margin:0;padding:0;font-family:Arial,Helvetica,sans-serif;font-size:14px;color:#111827;">` +
+    paragraphs +
+    `</div></body></html>`
+  );
+}
+
 async function sendViaGmailApi(
   googleToken: string,
   to: string,
@@ -1461,18 +1494,32 @@ async function sendViaGmailApi(
   const cleanReplyTo = options?.replyTo?.replace(/[\r\n]+/g, ' ').trim() || '';
   const cleanBcc = options?.bcc?.replace(/[\r\n]+/g, ' ').trim() || '';
   const encodedSubject = `=?UTF-8?B?${Buffer.from(cleanSubject, 'utf8').toString('base64')}?=`;
-  const headers = [
+  const boundary = `fsit_diu_${crypto.randomBytes(12).toString('hex')}`;
+  const htmlBody = formatEmailAsDocumentHtml(text);
+
+  const mimeLines = [
     `To: ${cleanTo}`,
     ...(cleanReplyTo ? [`Reply-To: ${cleanReplyTo}`] : []),
     ...(cleanBcc && cleanBcc.toLowerCase() !== cleanTo.toLowerCase() ? [`Bcc: ${cleanBcc}`] : []),
     `Subject: ${encodedSubject}`,
     'MIME-Version: 1.0',
-    'Content-Type: text/plain; charset="UTF-8"',
-    'Content-Transfer-Encoding: 8bit',
+    `Content-Type: multipart/alternative; boundary="${boundary}"`,
     '',
-    text,
+    `--${boundary}`,
+    'Content-Type: text/plain; charset="UTF-8"',
+    'Content-Transfer-Encoding: base64',
+    '',
+    encodeBase64Mime(text.replace(/\r?\n/g, '\r\n')),
+    '',
+    `--${boundary}`,
+    'Content-Type: text/html; charset="UTF-8"',
+    'Content-Transfer-Encoding: base64',
+    '',
+    encodeBase64Mime(htmlBody),
+    '',
+    `--${boundary}--`,
   ];
-  const mime = headers.join('\r\n');
+  const mime = mimeLines.join('\r\n');
   const raw = Buffer.from(mime, 'utf8').toString('base64url');
 
   try {
