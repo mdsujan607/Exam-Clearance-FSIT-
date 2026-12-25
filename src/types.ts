@@ -96,5 +96,6 @@ export interface AdminDashboardResponse {
   records: PermissionRecord[];
   emails: EmailLogEntry[];
   lastAutoReminderDate: string | null;
+  emailTemplate?: string | null;
   sheetSettings: SheetSettings;
 }

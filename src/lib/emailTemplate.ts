@@ -27,26 +27,71 @@ export function getPaymentTerminology(
     : 'Due Payment';
 }
 
-export function buildStudentPaymentEmailBody(params: {
-  studentId: string;
-  due: string | number;
-  dueDate: string;
-}): string {
+export const DEFAULT_EMAIL_TEMPLATE =
+  `Dear Student (ID: [Student ID]),\n\n` +
+  `Assalamualaikum!\n\n` +
+  `This is to inform you that your [Payment Type] of BDT [Due Amount] is to be paid by [Payment Commitment Date], as per your submitted commitment.\n\n` +
+  `You are kindly requested to settle the due amount within the committed date. For any payment-related clarification, please contact the Office of the Dean, FSIT.\n\n` +
+  `Your prompt attention and cooperation are highly appreciated.\n\n` +
+  `Best regards,\n` +
+  `Office of the Dean, FSIT\n` +
+  `Daffodil International University`;
+
+export function renderEmailTemplate(
+  template: string | null | undefined,
+  params: { studentId: string; due: string | number; dueDate: string },
+): string {
+  const source = template && template.trim() ? template.trim() : DEFAULT_EMAIL_TEMPLATE;
   const studentId = String(params.studentId || '').trim().toUpperCase();
   const formattedDue = formatDueAmount(params.due);
   const commitmentDate = String(params.dueDate || '').trim();
   const terminology = getPaymentTerminology(params.due);
 
-  return (
-    `Dear Student (ID: ${studentId}),\n\n` +
-    `Assalamualaikum!\n\n` +
-    `This is to inform you that your ${terminology} of BDT ${formattedDue} is to be paid by ${commitmentDate}, as per your submitted commitment.\n\n` +
-    `You are kindly requested to settle the due amount within the committed date. For any payment-related clarification, please contact the Office of the Dean, FSIT.\n\n` +
-    `Your prompt attention and cooperation are highly appreciated.\n\n` +
-    `Best regards,\n` +
-    `Office of the Dean, FSIT\n` +
-    `Daffodil International University`
-  );
+  return source
+    .replaceAll('[Student ID]', studentId)
+    .replaceAll('[Payment Type]', terminology)
+    .replaceAll('[Due Amount]', formattedDue)
+    .replaceAll('[Payment Commitment Date]', commitmentDate);
+}
+
+export function convertMessageToTemplate(
+  editedMessage: string,
+  params: { studentId: string; due: string | number; dueDate: string },
+): string {
+  let out = editedMessage.replace(/\r\n/g, '\n').replace(/\r/g, '\n').trim();
+  const studentId = String(params.studentId || '').trim().toUpperCase();
+  const formattedDue = formatDueAmount(params.due);
+  const rawDue = String(params.due ?? '').trim();
+  const commitmentDate = String(params.dueDate || '').trim();
+  const terminology = getPaymentTerminology(params.due);
+
+  if (studentId) {
+    out = out.replaceAll(studentId, '[Student ID]');
+  }
+  out = out.replaceAll(terminology, '[Payment Type]');
+  out = out.replaceAll('Outstanding Due Payment', '[Payment Type]');
+  out = out.replaceAll('Due Payment', '[Payment Type]');
+  if (formattedDue && formattedDue !== '0') {
+    out = out.replaceAll(`BDT ${formattedDue}`, 'BDT [Due Amount]');
+    out = out.replaceAll(formattedDue, '[Due Amount]');
+  }
+  if (rawDue && rawDue !== formattedDue) {
+    out = out.replaceAll(`BDT ${rawDue}`, 'BDT [Due Amount]');
+    out = out.replaceAll(rawDue, '[Due Amount]');
+  }
+  if (commitmentDate) {
+    out = out.replaceAll(commitmentDate, '[Payment Commitment Date]');
+  }
+  return out;
+}
+
+export function buildStudentPaymentEmailBody(params: {
+  studentId: string;
+  due: string | number;
+  dueDate: string;
+  template?: string | null;
+}): string {
+  return renderEmailTemplate(params.template, params);
 }
 
 export function buildStudentPaymentEmailSubject(

@@ -100,6 +100,7 @@ interface StoreData {
   records: PermissionRecord[];
   emails: EmailLogEntry[];
   lastAutoReminderDate: string | null;
+  emailTemplate?: string | null;
   sheetSettings: SheetSettings;
 }
 
@@ -323,6 +324,10 @@ function readStore(): StoreData {
       emails: Array.isArray(parsed.emails) ? parsed.emails : [],
       lastAutoReminderDate:
         typeof parsed.lastAutoReminderDate === 'string' ? parsed.lastAutoReminderDate : null,
+      emailTemplate:
+        typeof parsed.emailTemplate === 'string' && parsed.emailTemplate.trim()
+          ? parsed.emailTemplate.trim()
+          : null,
       sheetSettings: {
         backupEmail:
           typeof s?.backupEmail === 'string' && s.backupEmail.trim()
@@ -1606,6 +1611,7 @@ function executeReminders(
         studentId: rec.studentId,
         due: rec.due,
         dueDate: rec.dueDate,
+        template: store.emailTemplate,
       }),
       kind: 'reminder',
       studentId: rec.studentId,
@@ -1998,12 +2004,33 @@ async function startServer() {
       records: out,
       emails: store.emails.slice(0, 100),
       lastAutoReminderDate: store.lastAutoReminderDate,
+      emailTemplate: store.emailTemplate || null,
       sheetSettings: {
         ...store.sheetSettings,
         semesterName: activeSemester,
         semesterOptions,
       },
     });
+  });
+
+  app.post('/api/admin/email-template', requireAdmin, async (req, res) => {
+    const reset = req.body?.reset === true;
+    const rawTemplate =
+      typeof req.body?.template === 'string' ? req.body.template.replace(/\r\n/g, '\n').trim() : '';
+
+    if (!reset && (!rawTemplate || rawTemplate.length > 2000)) {
+      res.status(400).json({ error: 'Template must be between 1 and 2000 characters.' });
+      return;
+    }
+
+    const saved = await withLock(() => {
+      const store = readStore();
+      store.emailTemplate = reset ? null : rawTemplate;
+      writeStore(store);
+      return store.emailTemplate || null;
+    });
+
+    res.json({ ok: true, emailTemplate: saved });
   });
 
   app.post('/api/admin/action', requireAdmin, async (req, res) => {
@@ -2057,6 +2084,7 @@ async function startServer() {
                   studentId: rec.studentId,
                   due: rec.due,
                   dueDate: rec.dueDate,
+                  template: store.emailTemplate,
                 }),
               kind: 'approval',
               studentId: rec.studentId,

@@ -38,6 +38,7 @@ import {
 import {
   buildStudentPaymentEmailBody,
   buildStudentPaymentEmailSubject,
+  convertMessageToTemplate,
 } from '../lib/emailTemplate';
 
 interface AdminConsoleViewProps {
@@ -79,6 +80,10 @@ export function AdminConsoleView({
   const [approveTargetEmail, setApproveTargetEmail] = useState('');
   const [approveEmailBody, setApproveEmailBody] = useState('');
   const [approveModeBusy, setApproveModeBusy] = useState<'sheet-only' | 'with-email' | null>(null);
+  const [savingTemplate, setSavingTemplate] = useState(false);
+  const [templateNotice, setTemplateNotice] = useState<{ text: string; tone: 'ok' | 'err' } | null>(
+    null,
+  );
   const [copiedFormUrl, setCopiedFormUrl] = useState(false);
   const [followupRecord, setFollowupRecord] = useState<PermissionRecord | null>(null);
   const [followupTargetEmail, setFollowupTargetEmail] = useState('');
@@ -545,6 +550,70 @@ export function AdminConsoleView({
       setBusyRecordId(null);
       setApproveModeBusy(null);
       setPendingApproveRecord(null);
+    }
+  }
+
+  async function handleSaveEmailTemplate(
+    editedMessage: string,
+    record: PermissionRecord,
+    mode: 'save' | 'reset',
+  ) {
+    if (!token) return;
+    setSavingTemplate(true);
+    setTemplateNotice(null);
+    try {
+      const nextTemplate =
+        mode === 'reset'
+          ? ''
+          : convertMessageToTemplate(editedMessage, {
+              studentId: record.studentId,
+              due: record.due,
+              dueDate: record.dueDate,
+            });
+      const res = await fetch('/api/admin/email-template', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify(
+          mode === 'reset' ? { reset: true } : { template: nextTemplate },
+        ),
+      });
+      if (res.status === 401) {
+        onUnauthorized();
+        return;
+      }
+      const data = (await res.json()) as {
+        ok?: boolean;
+        emailTemplate?: string | null;
+        error?: string;
+      };
+      if (!res.ok || !data.ok) {
+        setTemplateNotice({ text: data.error || 'Could not save template.', tone: 'err' });
+        return;
+      }
+      const savedTpl = data.emailTemplate || null;
+      setDashboard((prev) => (prev ? { ...prev, emailTemplate: savedTpl } : prev));
+      const rendered = buildStudentPaymentEmailBody({
+        studentId: record.studentId,
+        due: record.due,
+        dueDate: record.dueDate,
+        template: savedTpl,
+      });
+      if (pendingApproveRecord?.id === record.id) setApproveEmailBody(rendered);
+      if (followupRecord?.id === record.id) setFollowupMessage(rendered);
+      setTemplateNotice({
+        text:
+          mode === 'reset'
+            ? 'Reset to default official message.'
+            : 'Saved as default message for future approvals & follow-ups.',
+        tone: 'ok',
+      });
+    } catch {
+      setTemplateNotice({ text: 'Network error saving template.', tone: 'err' });
+    } finally {
+      setSavingTemplate(false);
     }
   }
 
@@ -1418,11 +1487,13 @@ export function AdminConsoleView({
                                 onClick={() => {
                                   setPendingApproveRecord(r);
                                   setApproveTargetEmail(r.email);
+                                  setTemplateNotice(null);
                                   setApproveEmailBody(
                                     buildStudentPaymentEmailBody({
                                       studentId: r.studentId,
                                       due: r.due,
                                       dueDate: r.dueDate,
+                                      template: dashboard?.emailTemplate,
                                     }),
                                   );
                                 }}
@@ -1459,11 +1530,13 @@ export function AdminConsoleView({
                                     setFollowupRecord(r);
                                     setFollowupTargetEmail(r.email);
                                     setCopiedSmsText(false);
+                                    setTemplateNotice(null);
                                     setFollowupMessage(
                                       buildStudentPaymentEmailBody({
                                         studentId: r.studentId,
                                         due: r.due,
                                         dueDate: r.dueDate,
+                                        template: dashboard?.emailTemplate,
                                       }),
                                     );
                                   }}
@@ -1636,11 +1709,53 @@ export function AdminConsoleView({
                 </div>
                 <textarea
                   id="approve-msg"
-                  rows={12}
+                  rows={13}
                   value={approveEmailBody}
-                  onChange={(e) => setApproveEmailBody(e.target.value)}
+                  onChange={(e) => {
+                    setApproveEmailBody(e.target.value);
+                    if (templateNotice) setTemplateNotice(null);
+                  }}
                   className="mt-1 block w-full rounded-md border border-slate-300 px-3.5 py-2.5 text-sm leading-relaxed text-slate-900 focus:border-[#1f4e79] focus:outline-2 focus:outline-[#1f4e79]/20"
                 />
+                <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
+                  <p className="text-[11px] text-slate-500">
+                    Edit text above and save to reuse for future students (ID, Due Amount, Payment
+                    Type &amp; Date stay automatic).
+                  </p>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      disabled={savingTemplate || !approveEmailBody.trim()}
+                      onClick={() =>
+                        void handleSaveEmailTemplate(approveEmailBody, pendingApproveRecord, 'save')
+                      }
+                      className="rounded border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-medium text-[#1f4e79] hover:bg-slate-50 disabled:opacity-50"
+                    >
+                      {savingTemplate ? 'Saving…' : 'Save Template'}
+                    </button>
+                    {dashboard?.emailTemplate && (
+                      <button
+                        type="button"
+                        disabled={savingTemplate}
+                        onClick={() =>
+                          void handleSaveEmailTemplate('', pendingApproveRecord, 'reset')
+                        }
+                        className="rounded border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-600 hover:bg-slate-50 disabled:opacity-50"
+                      >
+                        Reset Default
+                      </button>
+                    )}
+                  </div>
+                </div>
+                {templateNotice && (
+                  <p
+                    className={`mt-1 text-xs font-medium ${
+                      templateNotice.tone === 'ok' ? 'text-emerald-700' : 'text-red-700'
+                    }`}
+                  >
+                    {templateNotice.text}
+                  </p>
+                )}
               </div>
 
               {googleToken ? (
@@ -1750,11 +1865,51 @@ export function AdminConsoleView({
                 </div>
                 <textarea
                   id="followup-msg"
-                  rows={12}
+                  rows={13}
                   value={followupMessage}
-                  onChange={(e) => setFollowupMessage(e.target.value)}
+                  onChange={(e) => {
+                    setFollowupMessage(e.target.value);
+                    if (templateNotice) setTemplateNotice(null);
+                  }}
                   className="mt-1 block w-full rounded-md border border-slate-300 px-3.5 py-2.5 text-sm leading-relaxed text-slate-900 focus:border-[#1f4e79] focus:outline-2 focus:outline-[#1f4e79]/20"
                 />
+                <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
+                  <p className="text-[11px] text-slate-500">
+                    Edit text above and save to reuse for future students (ID, Due Amount, Payment
+                    Type &amp; Date stay automatic).
+                  </p>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      disabled={savingTemplate || !followupMessage.trim()}
+                      onClick={() =>
+                        void handleSaveEmailTemplate(followupMessage, followupRecord, 'save')
+                      }
+                      className="rounded border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-medium text-[#1f4e79] hover:bg-slate-50 disabled:opacity-50"
+                    >
+                      {savingTemplate ? 'Saving…' : 'Save Template'}
+                    </button>
+                    {dashboard?.emailTemplate && (
+                      <button
+                        type="button"
+                        disabled={savingTemplate}
+                        onClick={() => void handleSaveEmailTemplate('', followupRecord, 'reset')}
+                        className="rounded border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-600 hover:bg-slate-50 disabled:opacity-50"
+                      >
+                        Reset Default
+                      </button>
+                    )}
+                  </div>
+                </div>
+                {templateNotice && (
+                  <p
+                    className={`mt-1 text-xs font-medium ${
+                      templateNotice.tone === 'ok' ? 'text-emerald-700' : 'text-red-700'
+                    }`}
+                  >
+                    {templateNotice.text}
+                  </p>
+                )}
               </div>
 
               {!googleToken ? (
