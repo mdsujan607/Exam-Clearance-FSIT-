@@ -3068,10 +3068,24 @@ export function injectQuery(url, queryToInject) {
 export class ErrorOverlay extends HTMLElement {}
 `);
     });
+    app.use((req, res, next) => {
+      if (req.path.toLowerCase().endsWith('.jfif')) {
+        res.type('image/jpeg');
+      }
+      next();
+    });
     app.use(vite.middlewares);
   } else {
     const distDir = path.resolve(process.cwd(), 'dist');
-    app.use(express.static(distDir));
+    app.use(
+      express.static(distDir, {
+        setHeaders(res, filePath) {
+          if (filePath.toLowerCase().endsWith('.jfif')) {
+            res.setHeader('Content-Type', 'image/jpeg');
+          }
+        },
+      }),
+    );
     app.get('/{*splat}', (_req, res) => {
       res.sendFile(path.resolve(distDir, 'index.html'));
     });
