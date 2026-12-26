@@ -39,6 +39,8 @@ import {
   buildStudentPaymentEmailBody,
   buildStudentPaymentEmailSubject,
   convertMessageToTemplate,
+  formatDueAmount,
+  getPaymentTerminology,
 } from '../lib/emailTemplate';
 
 interface AdminConsoleViewProps {
@@ -102,6 +104,9 @@ export function AdminConsoleView({
   const [editingSemesterRecord, setEditingSemesterRecord] = useState<PermissionRecord | null>(null);
   const [recordSemesterDraft, setRecordSemesterDraft] = useState('');
   const [savingRecordSemester, setSavingRecordSemester] = useState(false);
+  const [editingDueRecord, setEditingDueRecord] = useState<PermissionRecord | null>(null);
+  const [recordDueDraft, setRecordDueDraft] = useState('');
+  const [savingRecordDue, setSavingRecordDue] = useState(false);
   const [syncingBothWays, setSyncingBothWays] = useState(false);
   const autoTwoWayKeyRef = useRef<string | null>(null);
 
@@ -781,6 +786,70 @@ export function AdminConsoleView({
     }
   }
 
+  async function handleSaveRecordDue(nextDueRaw: string) {
+    if (!token || !editingDueRecord) return;
+    const cleaned = nextDueRaw.replace(/,/g, '').trim();
+    const parsed = Number(cleaned);
+    if (!cleaned || !Number.isFinite(parsed) || parsed < 0 || parsed > 100000000) {
+      setStatusMessage({
+        text: 'Enter a valid Due Amount between 0 and 100,000,000.',
+        tone: 'err',
+      });
+      return;
+    }
+    setSavingRecordDue(true);
+    setStatusMessage(null);
+    try {
+      const headers: Record<string, string> = {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      };
+      if (googleToken) {
+        headers['X-Google-Token'] = googleToken;
+      }
+      const res = await fetch('/api/admin/record-due', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          recordId: editingDueRecord.id,
+          due: cleaned,
+        }),
+      });
+      if (res.status === 401) {
+        onUnauthorized();
+        return;
+      }
+      const data = (await res.json()) as {
+        ok?: boolean;
+        error?: string;
+        sheetSynced?: boolean;
+        sheetSyncError?: string;
+      };
+      if (!res.ok || !data.ok) {
+        setStatusMessage({
+          text: data.error || 'Failed to update Due Amount.',
+          tone: 'err',
+        });
+        return;
+      }
+      const formatted = formatDueAmount(cleaned);
+      setStatusMessage({
+        text: data.sheetSynced
+          ? `Updated Due Amount for ${editingDueRecord.studentId} to ${formatted} BDT. Google Sheet updated.`
+          : `Updated Due Amount for ${editingDueRecord.studentId} to ${formatted} BDT.${
+              data.sheetSyncError ? ` Sheet sync pending: ${data.sheetSyncError}` : ' Sheet sync pending.'
+            }`,
+        tone: data.sheetSynced ? 'ok' : 'err',
+      });
+      setEditingDueRecord(null);
+      await fetchRecords(query);
+    } catch {
+      setStatusMessage({ text: 'Network error updating Due Amount.', tone: 'err' });
+    } finally {
+      setSavingRecordDue(false);
+    }
+  }
+
   const todayIso = dashboard?.todayIso || '';
   const allRecords = useMemo(() => dashboard?.records ?? [], [dashboard]);
 
@@ -942,7 +1011,7 @@ export function AdminConsoleView({
   }
 
   return (
-    <div className="mx-auto max-w-[1400px] px-4 py-6 sm:px-6 lg:px-8">
+    <div className="mx-auto w-full px-4 py-6 sm:px-6 lg:px-8">
       <div className="mb-6 flex flex-wrap items-end justify-between gap-4 border-b border-slate-200 pb-5">
         <div>
           <p className="text-sm font-medium text-[#1f4e79]">FSIT Exam Office · Admin Console</p>
@@ -1275,24 +1344,24 @@ export function AdminConsoleView({
           </div>
 
           <div className="overflow-x-auto">
-            <table className="w-full border-collapse text-left text-sm">
+            <table className="w-full border-collapse text-left text-[13px]">
               <thead>
-                <tr className="border-b border-slate-200 bg-slate-50 text-xs font-semibold text-slate-600">
-                  <th className="px-3.5 py-2.5 whitespace-nowrap">Date</th>
-                  <th className="px-3.5 py-2.5 whitespace-nowrap">Semester</th>
-                  <th className="px-3.5 py-2.5 whitespace-nowrap">Student ID</th>
-                  <th className="px-3.5 py-2.5 whitespace-nowrap">Dept.</th>
-                  <th className="px-3.5 py-2.5 whitespace-nowrap">Student</th>
-                  <th className="px-3.5 py-2.5 whitespace-nowrap">Guardian</th>
-                  <th className="px-3.5 py-2.5 whitespace-nowrap">Email</th>
-                  <th className="px-3.5 py-2.5 text-right whitespace-nowrap">Due Amount</th>
-                  <th className="px-3.5 py-2.5 whitespace-nowrap">Due Date</th>
-                  <th className="px-3.5 py-2.5 whitespace-nowrap">Status</th>
-                  <th className="px-3.5 py-2.5 whitespace-nowrap">Payment</th>
-                  <th className="px-3.5 py-2.5 whitespace-nowrap">Last Reminder</th>
-                  <th className="px-3.5 py-2.5 whitespace-nowrap">Application</th>
-                  <th className="px-3.5 py-2.5 whitespace-nowrap">Sheet</th>
-                  <th className="px-3.5 py-2.5 text-right whitespace-nowrap">Action</th>
+                <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-semibold text-slate-600">
+                  <th className="px-2.5 py-2.5 whitespace-nowrap">Date</th>
+                  <th className="px-2.5 py-2.5 whitespace-nowrap">Semester</th>
+                  <th className="px-2.5 py-2.5 whitespace-nowrap">Student ID</th>
+                  <th className="px-2.5 py-2.5 whitespace-nowrap">Dept.</th>
+                  <th className="px-2.5 py-2.5 whitespace-nowrap">Student</th>
+                  <th className="px-2.5 py-2.5 whitespace-nowrap">Guardian</th>
+                  <th className="px-2.5 py-2.5 whitespace-nowrap">Email</th>
+                  <th className="px-2.5 py-2.5 text-right whitespace-nowrap">Due Amount</th>
+                  <th className="px-2.5 py-2.5 whitespace-nowrap">Due Date</th>
+                  <th className="px-2.5 py-2.5 whitespace-nowrap">Status</th>
+                  <th className="px-2.5 py-2.5 whitespace-nowrap">Payment</th>
+                  <th className="px-2.5 py-2.5 whitespace-nowrap">Last Reminder</th>
+                  <th className="px-2.5 py-2.5 whitespace-nowrap">Application</th>
+                  <th className="px-2.5 py-2.5 whitespace-nowrap">Sheet</th>
+                  <th className="px-2.5 py-2.5 text-right whitespace-nowrap">Action</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200">
@@ -1341,11 +1410,11 @@ export function AdminConsoleView({
                             : 'hover:bg-slate-50/80'
                         }
                       >
-                        <td className="px-3.5 py-2.5 text-slate-700 font-mono-tabular whitespace-nowrap">
+                        <td className="px-2.5 py-2.5 text-slate-700 font-mono-tabular whitespace-nowrap">
                           {r.pdate}
                         </td>
-                        <td className="px-3.5 py-2.5 text-xs text-slate-700 whitespace-nowrap">
-                          <div className="inline-flex items-center gap-1.5">
+                        <td className="px-2.5 py-2.5 text-xs text-slate-700 whitespace-nowrap">
+                          <div className="inline-flex items-center gap-1">
                             <span>{r.semesterName || '—'}</span>
                             <button
                               type="button"
@@ -1364,30 +1433,44 @@ export function AdminConsoleView({
                             </button>
                           </div>
                         </td>
-                        <td className="px-3.5 py-2.5 font-semibold text-slate-900 font-mono-tabular whitespace-nowrap">
+                        <td className="px-2.5 py-2.5 font-semibold text-slate-900 font-mono-tabular whitespace-nowrap">
                           {r.studentId}
                         </td>
-                        <td className="px-3.5 py-2.5 text-slate-700 whitespace-nowrap">
+                        <td className="px-2.5 py-2.5 text-slate-700 whitespace-nowrap">
                           {r.dept}
                         </td>
-                        <td className="px-3.5 py-2.5 text-slate-700 font-mono-tabular whitespace-nowrap">
+                        <td className="px-2.5 py-2.5 text-slate-700 font-mono-tabular whitespace-nowrap">
                           {r.phone}
                         </td>
-                        <td className="px-3.5 py-2.5 text-slate-700 font-mono-tabular whitespace-nowrap">
+                        <td className="px-2.5 py-2.5 text-slate-700 font-mono-tabular whitespace-nowrap">
                           {r.guardian}
                         </td>
-                        <td className="px-3.5 py-2.5 text-slate-700 whitespace-nowrap">
+                        <td className="px-2.5 py-2.5 text-slate-700 whitespace-nowrap">
                           {r.email}
                         </td>
-                        <td className="px-3.5 py-2.5 text-right font-medium text-slate-900 font-mono-tabular whitespace-nowrap">
-                          {Number(r.due).toLocaleString()} BDT
+                        <td className="px-2.5 py-2.5 text-right font-medium text-slate-900 font-mono-tabular whitespace-nowrap">
+                          <div className="inline-flex items-center justify-end gap-1">
+                            <span>{formatDueAmount(r.due)} BDT</span>
+                            <button
+                              type="button"
+                              aria-label={`Edit due amount for ${r.studentId}`}
+                              title="Edit Due Amount"
+                              onClick={() => {
+                                setEditingDueRecord(r);
+                                setRecordDueDraft(String(r.due ?? '').replace(/,/g, '').trim());
+                              }}
+                              className="rounded p-0.5 text-slate-400 hover:bg-slate-100 hover:text-[#1f4e79]"
+                            >
+                              <Pencil className="h-3 w-3" />
+                            </button>
+                          </div>
                         </td>
-                        <td className="px-3.5 py-2.5 font-mono-tabular whitespace-nowrap">
+                        <td className="px-2.5 py-2.5 font-mono-tabular whitespace-nowrap">
                           <span className={isOverdue ? 'font-semibold text-red-700' : 'text-slate-700'}>
                             {r.dueDate}
                           </span>
                         </td>
-                        <td className="px-3.5 py-2.5 whitespace-nowrap">
+                        <td className="px-2.5 py-2.5 whitespace-nowrap">
                           <div
                             className={`text-xs font-semibold ${
                               r.status === 'Approved' ? 'text-emerald-700' : 'text-amber-700'
@@ -1401,7 +1484,7 @@ export function AdminConsoleView({
                             </div>
                           )}
                         </td>
-                        <td className="px-3.5 py-2.5 whitespace-nowrap">
+                        <td className="px-2.5 py-2.5 whitespace-nowrap">
                           <span
                             className={`text-xs font-semibold ${
                               r.pay === 'Paid' ? 'text-emerald-700' : 'text-red-700'
@@ -1410,16 +1493,16 @@ export function AdminConsoleView({
                             {r.pay}
                           </span>
                           {isOverdue && (
-                            <span className="ml-1.5 text-xs font-medium text-red-700">
+                            <span className="ml-1 text-xs font-medium text-red-700">
                               · Overdue
                             </span>
                           )}
                         </td>
-                        <td className="px-3.5 py-2.5 text-xs text-slate-600 font-mono-tabular whitespace-nowrap">
+                        <td className="px-2.5 py-2.5 text-xs text-slate-600 font-mono-tabular whitespace-nowrap">
                           {r.remind || '—'}
                         </td>
-                        <td className="px-3.5 py-2.5 text-xs whitespace-nowrap">
-                          <div className="inline-flex items-center gap-1.5">
+                        <td className="px-2.5 py-2.5 text-xs whitespace-nowrap">
+                          <div className="inline-flex items-center gap-1">
                             {r.applicationFileUrl &&
                               /^https:\/\/drive\.google\.com\//i.test(r.applicationFileUrl) && (
                                 <a
@@ -1459,7 +1542,7 @@ export function AdminConsoleView({
                             )}
                           </div>
                         </td>
-                        <td className="px-3.5 py-2.5 text-xs whitespace-nowrap">
+                        <td className="px-2.5 py-2.5 text-xs whitespace-nowrap">
                           <span
                             className={
                               r.sheetSynced ? 'text-emerald-700 font-medium' : 'text-amber-700'
@@ -1468,8 +1551,8 @@ export function AdminConsoleView({
                             {r.sheetSynced ? 'Synced' : 'Pending sync'}
                           </span>
                         </td>
-                        <td className="px-3.5 py-2.5 text-right whitespace-nowrap">
-                          <div className="inline-flex items-center gap-1.5">
+                        <td className="px-2.5 py-2.5 text-right whitespace-nowrap">
+                          <div className="inline-flex items-center gap-1">
                             {r.status === 'Approved' ? (
                               <button
                                 type="button"
@@ -2182,6 +2265,86 @@ export function AdminConsoleView({
                   className="rounded-md bg-[#1f4e79] px-4 py-2 text-xs font-semibold text-white hover:bg-[#163a5c] disabled:opacity-60"
                 >
                   {savingRecordSemester ? 'Saving…' : 'Save Semester'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {editingDueRecord && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="edit-due-title"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4"
+        >
+          <div className="w-full max-w-md rounded-lg border border-slate-200 bg-white p-6 shadow-lg">
+            <h2 id="edit-due-title" className="text-lg font-bold text-slate-900">
+              Edit Due Amount
+            </h2>
+            <p className="mt-1 text-xs text-slate-600 font-mono-tabular">
+              Student: {editingDueRecord.studentId} ({editingDueRecord.pdate}) · Current:{' '}
+              {formatDueAmount(editingDueRecord.due)} BDT
+            </p>
+
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                void handleSaveRecordDue(recordDueDraft);
+              }}
+              className="mt-4 space-y-4"
+            >
+              <div>
+                <label
+                  htmlFor="record-due-input"
+                  className="block text-xs font-semibold text-slate-800"
+                >
+                  Due Amount (BDT)
+                </label>
+                <input
+                  id="record-due-input"
+                  type="number"
+                  min="0"
+                  max="100000000"
+                  step="any"
+                  inputMode="decimal"
+                  value={recordDueDraft}
+                  onChange={(e) => setRecordDueDraft(e.target.value)}
+                  className="mt-1 block w-full rounded-md border border-slate-300 px-3 py-2 text-sm text-slate-900 font-mono-tabular focus:border-[#1f4e79] focus:outline-2 focus:outline-[#1f4e79]/20"
+                  autoFocus
+                />
+                {recordDueDraft.trim() !== '' &&
+                  Number.isFinite(Number(recordDueDraft.replace(/,/g, '').trim())) &&
+                  Number(recordDueDraft.replace(/,/g, '').trim()) >= 0 && (
+                    <p className="mt-1.5 text-xs text-slate-600">
+                      Email wording:{' '}
+                      <span className="font-semibold text-[#1f4e79]">
+                        {getPaymentTerminology(recordDueDraft)}
+                      </span>{' '}
+                      (BDT {formatDueAmount(recordDueDraft)})
+                    </p>
+                  )}
+                <p className="mt-1 text-[11px] text-slate-500">
+                  Saves immediately and syncs automatically to the student&apos;s Google Sheet row.
+                </p>
+              </div>
+
+              <div className="flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  disabled={savingRecordDue}
+                  onClick={() => setEditingDueRecord(null)}
+                  className="rounded-md border border-slate-300 bg-white px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={savingRecordDue || !recordDueDraft.trim()}
+                  className="rounded-md bg-[#1f4e79] px-4 py-2 text-xs font-semibold text-white hover:bg-[#163a5c] disabled:opacity-60"
+                >
+                  {savingRecordDue ? 'Saving & Syncing…' : 'Save & Sync'}
                 </button>
               </div>
             </form>

@@ -2616,6 +2616,82 @@ async function startServer() {
     }
   });
 
+  app.post('/api/admin/record-due', requireAdmin, async (req, res) => {
+    const recordId = typeof req.body?.recordId === 'string' ? req.body.recordId.trim() : '';
+    const rawDue =
+      typeof req.body?.due === 'string' || typeof req.body?.due === 'number'
+        ? String(req.body.due).replace(/,/g, '').trim()
+        : '';
+    if (!recordId || !rawDue) {
+      res.status(400).json({ error: 'Enter a valid due amount.' });
+      return;
+    }
+    const parsedDue = Number(rawDue);
+    if (!Number.isFinite(parsedDue) || parsedDue < 0 || parsedDue > 100000000) {
+      res.status(400).json({ error: 'Due amount must be a number between 0 and 100,000,000.' });
+      return;
+    }
+    const normalizedDue = String(Math.round(parsedDue * 100) / 100);
+    try {
+      const updated = await withLock(() => {
+        const store = readStore();
+        const rec = store.records.find((r) => r.id === recordId);
+        if (!rec) throw new Error('Record not found.');
+        rec.due = normalizedDue;
+        rec.sheetSynced = false;
+        writeStore(store);
+        return rec;
+      });
+      const snapshot = readStore();
+      const googleToken = getGoogleToken(req);
+      let finalRecord = updated;
+      let synced = false;
+      let sheetSyncError: string | undefined;
+      if (isValidAppsScriptWebhookUrl(snapshot.sheetSettings.webhookUrl || '')) {
+        const hookRes = await syncRecordsViaWebhook([updated], updated.semesterName, {
+          attachMissingPdfs: false,
+        });
+        if (hookRes.ok) {
+          synced = true;
+          finalRecord =
+            readStore().records.find((r) => r.id === updated.id) || {
+              ...updated,
+              sheetSynced: true,
+            };
+        } else {
+          sheetSyncError = hookRes.error;
+        }
+      }
+      if (!synced && googleToken) {
+        const directRes = await syncRecordsDirectToSheetsApi(
+          googleToken,
+          snapshot.sheetSettings.spreadsheetId || DEFAULT_SHEET_ID,
+          [finalRecord],
+          finalRecord.semesterName || snapshot.sheetSettings.sheetName || DEFAULT_SHEET_NAME,
+        );
+        if (directRes.ok) {
+          synced = true;
+          sheetSyncError = undefined;
+          finalRecord =
+            readStore().records.find((r) => r.id === updated.id) || {
+              ...finalRecord,
+              sheetSynced: true,
+            };
+        } else if (!sheetSyncError) {
+          sheetSyncError = directRes.error;
+        }
+      }
+      res.json({
+        ok: true,
+        record: finalRecord,
+        sheetSynced: synced,
+        ...(sheetSyncError ? { sheetSyncError } : {}),
+      });
+    } catch (err) {
+      res.status(404).json({ error: err instanceof Error ? err.message : 'Record not found.' });
+    }
+  });
+
   app.get('/api/admin/application/:recordId', requireAdmin, (req, res) => {
     const recordId = typeof req.params.recordId === 'string' ? req.params.recordId : '';
     const store = readStore();

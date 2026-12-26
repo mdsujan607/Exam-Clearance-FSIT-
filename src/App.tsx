@@ -104,7 +104,7 @@ export default function App() {
   return (
     <div className="min-h-screen flex flex-col bg-[#f4f6f9] text-slate-900">
       <header className="border-b border-slate-200 bg-white">
-        <div className="mx-auto flex max-w-[1400px] items-center justify-between gap-8 px-4 py-3.5 sm:px-6 lg:px-8">
+        <div className="mx-auto flex w-full items-center justify-between gap-8 px-4 py-3.5 sm:px-6 lg:px-8">
           {studentOnly ? (
             <div className="flex items-center gap-3 shrink-0">
               <img
@@ -239,7 +239,7 @@ export default function App() {
       </main>
 
       <footer className="border-t border-slate-200 bg-white py-5">
-        <div className="mx-auto flex max-w-[1400px] flex-col items-start justify-between gap-4 px-4 sm:flex-row sm:items-center sm:px-6 lg:px-8">
+        <div className="mx-auto flex w-full flex-col items-start justify-between gap-4 px-4 sm:flex-row sm:items-center sm:px-6 lg:px-8">
           <div className="space-y-1.5 text-xs text-slate-500">
             <img
               src="/assets/aistudio/DIU-Logo__1__78fb71d8.png"
