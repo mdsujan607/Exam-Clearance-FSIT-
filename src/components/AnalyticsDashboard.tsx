@@ -5,7 +5,6 @@ import {
   Bar,
   ComposedChart,
   Area,
-  Line,
   PieChart,
   Pie,
   Cell,
@@ -147,14 +146,6 @@ export function AnalyticsDashboard({
         badge: 'Semester View',
       };
     }
-    if (scope === 'year') {
-      return {
-        title: 'Year-wise Dashboard',
-        subtitle:
-          'Track academic year trends with combined semester reporting across all departments.',
-        badge: 'Academic Year View',
-      };
-    }
     return {
       title: 'Overall Analytics Dashboard',
       subtitle:
@@ -221,7 +212,6 @@ export function AnalyticsDashboard({
                 [
                   ['overall', 'Overall Dashboard'],
                   ['semester', 'Semester-wise'],
-                  ['year', 'Year-wise'],
                 ] as const
               ).map(([key, label]) => (
                 <button
@@ -512,141 +502,65 @@ export function AnalyticsDashboard({
       ) : (
         <>
           <div className="grid grid-cols-1 gap-4 xl:grid-cols-12">
-            {/* Primary chart adapts to active scope */}
+            {/* Primary chart */}
             <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs xl:col-span-8 dark:border-slate-800 dark:bg-slate-900">
               <div className="mb-4 flex flex-wrap items-start justify-between gap-2">
                 <div>
                   <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
-                    {scope === 'year'
-                      ? 'Year-wise Financial & Application Trends'
-                      : 'Semester-wise Collection vs Outstanding (BDT)'}
+                    Semester-wise Collection vs Outstanding (BDT)
                   </h3>
                   <p className="text-xs text-slate-500 dark:text-slate-400">
-                    {scope === 'year'
-                      ? 'Combined totals across Spring, Summer, and Fall for each academic year'
-                      : 'Hover bars for exact BDT amounts and collection ratios'}
+                    Hover bars for exact BDT amounts and collection ratios
                   </p>
                 </div>
                 <span className="inline-flex items-center gap-1 text-xs font-medium text-indigo-600 dark:text-indigo-400">
                   <TrendingUp className="h-3.5 w-3.5" />
-                  {scope === 'year' ? `${yearSeries.length} year(s)` : `${semesterSeries.length} semester(s)`}
+                  {semesterSeries.length} semester(s)
                 </span>
               </div>
               <div className="h-72 w-full">
                 <ResponsiveContainer width="100%" height="100%">
-                  {scope === 'year' ? (
-                    <ComposedChart
-                      data={yearSeries}
-                      margin={{ top: 10, right: 16, left: 0, bottom: 5 }}
-                    >
-                      <defs>
-                        <linearGradient id="yearTotalGrad" x1="0" y1="0" x2="0" y2="1">
-                          <stop offset="5%" stopColor="#6366f1" stopOpacity={0.28} />
-                          <stop offset="95%" stopColor="#6366f1" stopOpacity={0.02} />
-                        </linearGradient>
-                      </defs>
-                      <CartesianGrid strokeDasharray="3 3" stroke={gridColor} vertical={false} />
-                      <XAxis
-                        dataKey="year"
-                        tick={{ fill: tickColor, fontSize: 12 }}
-                        axisLine={{ stroke: gridColor }}
-                        tickLine={false}
-                      />
-                      <YAxis
-                        yAxisId="left"
-                        tickFormatter={(v) => formatBdtCompact(Number(v))}
-                        tick={{ fill: tickColor, fontSize: 11 }}
-                        axisLine={false}
-                        tickLine={false}
-                        width={54}
-                      />
-                      <YAxis
-                        yAxisId="right"
-                        orientation="right"
-                        allowDecimals={false}
-                        tick={{ fill: tickColor, fontSize: 11 }}
-                        axisLine={false}
-                        tickLine={false}
-                        width={36}
-                      />
-                      <Tooltip
-                        contentStyle={tooltipStyle}
-                        formatter={(value: unknown, name: unknown) => {
-                          if (String(name) === 'Applications') return [Number(value) || 0, 'Applications'];
-                          return [`BDT ${formatBdtFull(Number(value) || 0)}`, String(name)];
-                        }}
-                      />
-                      <Legend wrapperStyle={{ fontSize: '12px' }} />
-                      <Area
-                        yAxisId="left"
-                        type="monotone"
-                        dataKey="totalDue"
-                        name="Total Due"
-                        stroke="#6366f1"
-                        strokeWidth={2.5}
-                        fill="url(#yearTotalGrad)"
-                      />
-                      <Bar
-                        yAxisId="left"
-                        dataKey="collected"
-                        name="Collected"
-                        fill="#0d9488"
-                        radius={[6, 6, 0, 0]}
-                        maxBarSize={42}
-                      />
-                      <Line
-                        yAxisId="right"
-                        type="monotone"
-                        dataKey="applications"
-                        name="Applications"
-                        stroke="#f59e0b"
-                        strokeWidth={2.5}
-                        dot={{ r: 4, fill: '#f59e0b' }}
-                      />
-                    </ComposedChart>
-                  ) : (
-                    <BarChart
-                      data={semesterSeries}
-                      margin={{ top: 10, right: 16, left: 0, bottom: 5 }}
-                    >
-                      <CartesianGrid strokeDasharray="3 3" stroke={gridColor} vertical={false} />
-                      <XAxis
-                        dataKey="shortLabel"
-                        tick={{ fill: tickColor, fontSize: 11 }}
-                        axisLine={{ stroke: gridColor }}
-                        tickLine={false}
-                      />
-                      <YAxis
-                        tickFormatter={(v) => formatBdtCompact(Number(v))}
-                        tick={{ fill: tickColor, fontSize: 11 }}
-                        axisLine={false}
-                        tickLine={false}
-                        width={54}
-                      />
-                      <Tooltip
-                        contentStyle={tooltipStyle}
-                        formatter={(value: unknown, name: unknown) => [
-                          `BDT ${formatBdtFull(Number(value) || 0)}`,
-                          String(name),
-                        ]}
-                      />
-                      <Legend wrapperStyle={{ fontSize: '12px' }} />
-                      <Bar
-                        dataKey="collected"
-                        name="Collected (Paid)"
-                        fill="#0d9488"
-                        radius={[6, 6, 0, 0]}
-                        maxBarSize={48}
-                      />
-                      <Bar
-                        dataKey="outstanding"
-                        name="Outstanding (Due)"
-                        fill="#6366f1"
-                        radius={[6, 6, 0, 0]}
-                        maxBarSize={48}
-                      />
-                    </BarChart>
-                  )}
+                  <BarChart
+                    data={semesterSeries}
+                    margin={{ top: 10, right: 16, left: 0, bottom: 5 }}
+                  >
+                    <CartesianGrid strokeDasharray="3 3" stroke={gridColor} vertical={false} />
+                    <XAxis
+                      dataKey="shortLabel"
+                      tick={{ fill: tickColor, fontSize: 11 }}
+                      axisLine={{ stroke: gridColor }}
+                      tickLine={false}
+                    />
+                    <YAxis
+                      tickFormatter={(v) => formatBdtCompact(Number(v))}
+                      tick={{ fill: tickColor, fontSize: 11 }}
+                      axisLine={false}
+                      tickLine={false}
+                      width={54}
+                    />
+                    <Tooltip
+                      contentStyle={tooltipStyle}
+                      formatter={(value: unknown, name: unknown) => [
+                        `BDT ${formatBdtFull(Number(value) || 0)}`,
+                        String(name),
+                      ]}
+                    />
+                    <Legend wrapperStyle={{ fontSize: '12px' }} />
+                    <Bar
+                      dataKey="collected"
+                      name="Collected (Paid)"
+                      fill="#0d9488"
+                      radius={[6, 6, 0, 0]}
+                      maxBarSize={48}
+                    />
+                    <Bar
+                      dataKey="outstanding"
+                      name="Outstanding (Due)"
+                      fill="#6366f1"
+                      radius={[6, 6, 0, 0]}
+                      maxBarSize={48}
+                    />
+                  </BarChart>
                 </ResponsiveContainer>
               </div>
             </div>
@@ -778,102 +692,66 @@ export function AnalyticsDashboard({
               </div>
             </div>
 
-            {/* Secondary Trend Chart (Year-wise in overall/semester, Semester-wise in year) */}
+            {/* Year-wise Dues & Collection Trends */}
             <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs xl:col-span-6 dark:border-slate-800 dark:bg-slate-900">
               <div className="mb-4">
                 <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
-                  {scope === 'year'
-                    ? 'Semester-wise Collection Comparison'
-                    : 'Year-wise Dues & Collection Trends'}
+                  Year-wise Dues &amp; Collection Trends
                 </h3>
                 <p className="text-xs text-slate-500 dark:text-slate-400">
-                  {scope === 'year'
-                    ? 'Drill-down across every semester inside the filtered academic year(s)'
-                    : 'Aggregated academic year totals combining Spring, Summer, and Fall'}
+                  Aggregated academic year totals combining Spring, Summer, and Fall
                 </p>
               </div>
               <div className="h-64 w-full">
                 <ResponsiveContainer width="100%" height="100%">
-                  {scope === 'year' ? (
-                    <BarChart
-                      data={semesterSeries}
-                      margin={{ top: 6, right: 16, left: 0, bottom: 0 }}
-                    >
-                      <CartesianGrid strokeDasharray="3 3" stroke={gridColor} vertical={false} />
-                      <XAxis
-                        dataKey="shortLabel"
-                        tick={{ fill: tickColor, fontSize: 11 }}
-                        axisLine={{ stroke: gridColor }}
-                        tickLine={false}
-                      />
-                      <YAxis
-                        tickFormatter={(v) => formatBdtCompact(Number(v))}
-                        tick={{ fill: tickColor, fontSize: 11 }}
-                        axisLine={false}
-                        tickLine={false}
-                        width={52}
-                      />
-                      <Tooltip
-                        contentStyle={tooltipStyle}
-                        formatter={(value: unknown, name: unknown) => [
-                          `BDT ${formatBdtFull(Number(value) || 0)}`,
-                          String(name),
-                        ]}
-                      />
-                      <Legend wrapperStyle={{ fontSize: '12px' }} />
-                      <Bar dataKey="collected" name="Collected" fill="#0d9488" radius={[6, 6, 0, 0]} maxBarSize={40} />
-                      <Bar dataKey="outstanding" name="Outstanding" fill="#3b82f6" radius={[6, 6, 0, 0]} maxBarSize={40} />
-                    </BarChart>
-                  ) : (
-                    <ComposedChart
-                      data={yearSeries}
-                      margin={{ top: 6, right: 16, left: 0, bottom: 0 }}
-                    >
-                      <defs>
-                        <linearGradient id="secYearGrad" x1="0" y1="0" x2="0" y2="1">
-                          <stop offset="5%" stopColor="#3b82f6" stopOpacity={0.25} />
-                          <stop offset="95%" stopColor="#3b82f6" stopOpacity={0.02} />
-                        </linearGradient>
-                      </defs>
-                      <CartesianGrid strokeDasharray="3 3" stroke={gridColor} vertical={false} />
-                      <XAxis
-                        dataKey="year"
-                        tick={{ fill: tickColor, fontSize: 12 }}
-                        axisLine={{ stroke: gridColor }}
-                        tickLine={false}
-                      />
-                      <YAxis
-                        tickFormatter={(v) => formatBdtCompact(Number(v))}
-                        tick={{ fill: tickColor, fontSize: 11 }}
-                        axisLine={false}
-                        tickLine={false}
-                        width={52}
-                      />
-                      <Tooltip
-                        contentStyle={tooltipStyle}
-                        formatter={(value: unknown, name: unknown) => [
-                          `BDT ${formatBdtFull(Number(value) || 0)}`,
-                          String(name),
-                        ]}
-                      />
-                      <Legend wrapperStyle={{ fontSize: '12px' }} />
-                      <Area
-                        type="monotone"
-                        dataKey="totalDue"
-                        name="Total Due"
-                        stroke="#3b82f6"
-                        strokeWidth={2.5}
-                        fill="url(#secYearGrad)"
-                      />
-                      <Bar
-                        dataKey="collected"
-                        name="Collected"
-                        fill="#0d9488"
-                        radius={[6, 6, 0, 0]}
-                        maxBarSize={38}
-                      />
-                    </ComposedChart>
-                  )}
+                  <ComposedChart
+                    data={yearSeries}
+                    margin={{ top: 6, right: 16, left: 0, bottom: 0 }}
+                  >
+                    <defs>
+                      <linearGradient id="secYearGrad" x1="0" y1="0" x2="0" y2="1">
+                        <stop offset="5%" stopColor="#3b82f6" stopOpacity={0.25} />
+                        <stop offset="95%" stopColor="#3b82f6" stopOpacity={0.02} />
+                      </linearGradient>
+                    </defs>
+                    <CartesianGrid strokeDasharray="3 3" stroke={gridColor} vertical={false} />
+                    <XAxis
+                      dataKey="year"
+                      tick={{ fill: tickColor, fontSize: 12 }}
+                      axisLine={{ stroke: gridColor }}
+                      tickLine={false}
+                    />
+                    <YAxis
+                      tickFormatter={(v) => formatBdtCompact(Number(v))}
+                      tick={{ fill: tickColor, fontSize: 11 }}
+                      axisLine={false}
+                      tickLine={false}
+                      width={52}
+                    />
+                    <Tooltip
+                      contentStyle={tooltipStyle}
+                      formatter={(value: unknown, name: unknown) => [
+                        `BDT ${formatBdtFull(Number(value) || 0)}`,
+                        String(name),
+                      ]}
+                    />
+                    <Legend wrapperStyle={{ fontSize: '12px' }} />
+                    <Area
+                      type="monotone"
+                      dataKey="totalDue"
+                      name="Total Due"
+                      stroke="#3b82f6"
+                      strokeWidth={2.5}
+                      fill="url(#secYearGrad)"
+                    />
+                    <Bar
+                      dataKey="collected"
+                      name="Collected"
+                      fill="#0d9488"
+                      radius={[6, 6, 0, 0]}
+                      maxBarSize={38}
+                    />
+                  </ComposedChart>
                 </ResponsiveContainer>
               </div>
             </div>
@@ -884,98 +762,55 @@ export function AnalyticsDashboard({
             <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xs xl:col-span-7 dark:border-slate-800 dark:bg-slate-900">
               <div className="border-b border-slate-200 px-5 py-3.5 dark:border-slate-800">
                 <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
-                  {scope === 'year' ? 'Academic Year Summary' : 'Semester Breakdown'}
+                  Semester Breakdown
                 </h3>
                 <p className="text-xs text-slate-500 dark:text-slate-400">
-                  Click a row to filter dashboard metrics to that {scope === 'year' ? 'year' : 'semester'}
+                  Click a row to filter dashboard metrics to that semester
                 </p>
               </div>
               <div className="overflow-x-auto">
-                {scope === 'year' ? (
-                  <table className="w-full border-collapse text-left text-xs">
-                    <thead>
-                      <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-semibold text-slate-600 dark:border-slate-800 dark:bg-slate-800/60 dark:text-slate-300">
-                        <th className="px-4 py-2.5">Academic Year</th>
-                        <th className="px-3 py-2.5 text-right">Apps</th>
-                        <th className="px-3 py-2.5 text-right">Spring / Sum / Fall</th>
-                        <th className="px-3 py-2.5 text-right">Total Due</th>
-                        <th className="px-3 py-2.5 text-right">Collected</th>
-                        <th className="px-4 py-2.5 text-right">Outstanding</th>
+                <table className="w-full border-collapse text-left text-xs">
+                  <thead>
+                    <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-semibold text-slate-600 dark:border-slate-800 dark:bg-slate-800/60 dark:text-slate-300">
+                      <th className="px-4 py-2.5">Semester</th>
+                      <th className="px-3 py-2.5">Term</th>
+                      <th className="px-3 py-2.5 text-right">Apps</th>
+                      <th className="px-3 py-2.5 text-right">Total Due</th>
+                      <th className="px-3 py-2.5 text-right">Collected</th>
+                      <th className="px-4 py-2.5 text-right">Rate</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+                    {semesterSeries.map((s) => (
+                      <tr
+                        key={s.semester}
+                        onClick={() =>
+                          setSelectedSemester(s.semester === selectedSemester ? 'All' : s.semester)
+                        }
+                        className="cursor-pointer transition-colors hover:bg-indigo-50/70 dark:hover:bg-slate-800/60"
+                      >
+                        <td className="px-4 py-2.5 font-semibold text-slate-900 dark:text-slate-100">
+                          {s.semester}
+                        </td>
+                        <td className="px-3 py-2.5 text-slate-600 dark:text-slate-400">
+                          {s.term} {s.year !== 'Other' ? s.year : ''}
+                        </td>
+                        <td className="px-3 py-2.5 text-right font-mono-tabular text-slate-700 dark:text-slate-300">
+                          {s.applications}
+                        </td>
+                        <td className="px-3 py-2.5 text-right font-mono-tabular font-medium text-slate-900 dark:text-slate-100">
+                          {formatBdtFull(s.totalDue)}
+                        </td>
+                        <td className="px-3 py-2.5 text-right font-mono-tabular font-semibold text-teal-700 dark:text-teal-400">
+                          {formatBdtFull(s.collected)}
+                        </td>
+                        <td className="px-4 py-2.5 text-right font-mono-tabular font-semibold text-indigo-700 dark:text-indigo-400">
+                          {s.collectionRate}%
+                        </td>
                       </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
-                      {yearSeries.map((y) => (
-                        <tr
-                          key={y.year}
-                          onClick={() => setSelectedYear(y.year === selectedYear ? 'All' : y.year)}
-                          className="cursor-pointer transition-colors hover:bg-indigo-50/70 dark:hover:bg-slate-800/60"
-                        >
-                          <td className="px-4 py-2.5 font-bold text-slate-900 font-mono-tabular dark:text-slate-100">
-                            {y.year}
-                          </td>
-                          <td className="px-3 py-2.5 text-right font-mono-tabular text-slate-700 dark:text-slate-300">
-                            {y.applications}
-                          </td>
-                          <td className="px-3 py-2.5 text-right font-mono-tabular text-slate-500 dark:text-slate-400">
-                            {y.springCount} / {y.summerCount} / {y.fallCount}
-                          </td>
-                          <td className="px-3 py-2.5 text-right font-mono-tabular font-medium text-slate-900 dark:text-slate-100">
-                            {formatBdtFull(y.totalDue)}
-                          </td>
-                          <td className="px-3 py-2.5 text-right font-mono-tabular font-semibold text-teal-700 dark:text-teal-400">
-                            {formatBdtFull(y.collected)}
-                          </td>
-                          <td className="px-4 py-2.5 text-right font-mono-tabular font-semibold text-rose-600 dark:text-rose-400">
-                            {formatBdtFull(y.outstanding)}
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                ) : (
-                  <table className="w-full border-collapse text-left text-xs">
-                    <thead>
-                      <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-semibold text-slate-600 dark:border-slate-800 dark:bg-slate-800/60 dark:text-slate-300">
-                        <th className="px-4 py-2.5">Semester</th>
-                        <th className="px-3 py-2.5">Term</th>
-                        <th className="px-3 py-2.5 text-right">Apps</th>
-                        <th className="px-3 py-2.5 text-right">Total Due</th>
-                        <th className="px-3 py-2.5 text-right">Collected</th>
-                        <th className="px-4 py-2.5 text-right">Rate</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
-                      {semesterSeries.map((s) => (
-                        <tr
-                          key={s.semester}
-                          onClick={() =>
-                            setSelectedSemester(s.semester === selectedSemester ? 'All' : s.semester)
-                          }
-                          className="cursor-pointer transition-colors hover:bg-indigo-50/70 dark:hover:bg-slate-800/60"
-                        >
-                          <td className="px-4 py-2.5 font-semibold text-slate-900 dark:text-slate-100">
-                            {s.semester}
-                          </td>
-                          <td className="px-3 py-2.5 text-slate-600 dark:text-slate-400">
-                            {s.term} {s.year !== 'Other' ? s.year : ''}
-                          </td>
-                          <td className="px-3 py-2.5 text-right font-mono-tabular text-slate-700 dark:text-slate-300">
-                            {s.applications}
-                          </td>
-                          <td className="px-3 py-2.5 text-right font-mono-tabular font-medium text-slate-900 dark:text-slate-100">
-                            {formatBdtFull(s.totalDue)}
-                          </td>
-                          <td className="px-3 py-2.5 text-right font-mono-tabular font-semibold text-teal-700 dark:text-teal-400">
-                            {formatBdtFull(s.collected)}
-                          </td>
-                          <td className="px-4 py-2.5 text-right font-mono-tabular font-semibold text-indigo-700 dark:text-indigo-400">
-                            {s.collectionRate}%
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                )}
+                    ))}
+                  </tbody>
+                </table>
               </div>
             </div>
 

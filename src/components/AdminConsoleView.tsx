@@ -21,7 +21,6 @@ import {
   ExternalLink,
   LayoutDashboard,
   CalendarRange,
-  CalendarDays,
   Table2,
   UserSearch,
   Sun,
@@ -73,7 +72,7 @@ interface AdminConsoleViewProps {
 }
 
 type FilterMode = '' | 'Pending' | 'Approved' | 'overdue' | 'Paid';
-type AdminSubTab = 'overview' | 'semester' | 'year' | 'records' | 'students' | 'sheets' | 'outbox';
+type AdminSubTab = 'overview' | 'semester' | 'records' | 'students' | 'sheets' | 'outbox';
 
 export function AdminConsoleView({
   token,
@@ -916,9 +915,7 @@ export function AdminConsoleView({
       ? 'overall'
       : subTab === 'semester'
         ? 'semester'
-        : subTab === 'year'
-          ? 'year'
-          : null;
+        : null;
 
   if (!token) {
     const needsSetup = authStatus && !authStatus.pinConfigured;
@@ -1070,11 +1067,6 @@ export function AdminConsoleView({
           id: 'semester',
           label: 'Semester-wise',
           icon: <CalendarRange className="h-4 w-4" />,
-        },
-        {
-          id: 'year',
-          label: 'Year-wise',
-          icon: <CalendarDays className="h-4 w-4" />,
         },
       ],
     },
@@ -1475,9 +1467,7 @@ export function AdminConsoleView({
         {activeScope ? (
           <AnalyticsDashboard
             scope={activeScope}
-            onChangeScope={(next) =>
-              selectTab(next === 'overall' ? 'overview' : next === 'semester' ? 'semester' : 'year')
-            }
+            onChangeScope={(next) => selectTab(next === 'overall' ? 'overview' : 'semester')}
             records={allRecords}
             todayIso={todayIso}
             isDark={isDark}

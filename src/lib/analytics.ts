@@ -2,7 +2,7 @@ import { DEPTS, type DeptCode, type EmailLogEntry, type PermissionRecord } from 
 import { parseDueAmountNumber } from './emailTemplate';
 
 export type AcademicTerm = 'Spring' | 'Summer' | 'Fall' | 'Other';
-export type DashboardScope = 'overall' | 'semester' | 'year';
+export type DashboardScope = 'overall' | 'semester';
 
 export const TERM_OPTIONS: readonly AcademicTerm[] = ['Spring', 'Summer', 'Fall'];
 
