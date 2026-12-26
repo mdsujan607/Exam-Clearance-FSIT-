@@ -27,6 +27,9 @@ import {
   Moon,
   Menu,
   LogIn,
+  Ban,
+  Trash2,
+  AlertTriangle,
 } from 'lucide-react';
 import { GoogleSheetsPanel } from './GoogleSheetsPanel';
 import { StudentQrCodeModal } from './StudentQrCode';
@@ -40,10 +43,12 @@ import {
   signOutGoogleSheets,
 } from '../lib/googleWorkspace';
 import {
+  DEPTS,
   SEMESTER_PRESETS,
   type AdminActionType,
   type AdminAuthStatus,
   type AdminDashboardResponse,
+  type DeptCode,
   type PermissionRecord,
 } from '../types';
 import {
@@ -71,7 +76,7 @@ interface AdminConsoleViewProps {
   onSemesterUpdated?: (semesterName: string, semesterOptions?: string[]) => void;
 }
 
-type FilterMode = '' | 'Pending' | 'Approved' | 'overdue' | 'Paid';
+type FilterMode = '' | 'Pending' | 'Approved' | 'Rejected' | 'overdue' | 'Paid';
 type AdminSubTab = 'overview' | 'semester' | 'records' | 'students' | 'sheets' | 'outbox';
 
 export function AdminConsoleView({
@@ -133,6 +138,33 @@ export function AdminConsoleView({
   const [editingDueRecord, setEditingDueRecord] = useState<PermissionRecord | null>(null);
   const [recordDueDraft, setRecordDueDraft] = useState('');
   const [savingRecordDue, setSavingRecordDue] = useState(false);
+  const [editingFullRecord, setEditingFullRecord] = useState<PermissionRecord | null>(null);
+  const [editDraft, setEditDraft] = useState<{
+    studentId: string;
+    dept: DeptCode;
+    semesterName: string;
+    phone: string;
+    guardian: string;
+    email: string;
+    due: string;
+    dueDate: string;
+  }>({
+    studentId: '',
+    dept: 'CSE',
+    semesterName: '',
+    phone: '',
+    guardian: '',
+    email: '',
+    due: '',
+    dueDate: '',
+  });
+  const [editConfirmStep, setEditConfirmStep] = useState(false);
+  const [savingEdit, setSavingEdit] = useState(false);
+  const [editError, setEditError] = useState('');
+  const [confirmRejectRecord, setConfirmRejectRecord] = useState<PermissionRecord | null>(null);
+  const [rejecting, setRejecting] = useState(false);
+  const [confirmDeleteRecord, setConfirmDeleteRecord] = useState<PermissionRecord | null>(null);
+  const [deleting, setDeleting] = useState(false);
   const [profileStudentId, setProfileStudentId] = useState<string | null>(null);
   const [syncingBothWays, setSyncingBothWays] = useState(false);
   const autoTwoWayKeyRef = useRef<string | null>(null);
@@ -554,6 +586,7 @@ export function AdminConsoleView({
               ? 'Approved and email sent via Gmail.'
               : 'Approved and logged in Email Outbox (sign in with Google to send via Gmail).',
         unapprove: 'Approval reverted to Pending.',
+        reject: 'Permission marked Rejected.',
         paid: 'Marked Paid. Reminders stopped.',
         due: 'Marked Due.',
       };
@@ -879,6 +912,194 @@ export function AdminConsoleView({
         template: dashboard?.emailTemplate,
       }),
     );
+  }
+
+  function openFullEditModal(r: PermissionRecord) {
+    setEditingFullRecord(r);
+    setEditDraft({
+      studentId: r.studentId,
+      dept: DEPTS.includes(r.dept) ? r.dept : 'CSE',
+      semesterName: r.semesterName || dashboard?.semesterName || SEMESTER_PRESETS[0],
+      phone: r.phone,
+      guardian: r.guardian,
+      email: r.email,
+      due: String(r.due ?? '').replace(/,/g, '').trim(),
+      dueDate: r.dueDate,
+    });
+    setEditConfirmStep(false);
+    setEditError('');
+  }
+
+  function validateEditDraft(): string | null {
+    const sid = editDraft.studentId.trim();
+    const sem = editDraft.semesterName.trim();
+    const phone = editDraft.phone.trim();
+    const guardian = editDraft.guardian.trim();
+    const email = editDraft.email.trim();
+    const rawDue = editDraft.due.replace(/,/g, '').trim();
+    const dueDate = editDraft.dueDate.trim();
+    if (!sid || !editDraft.dept || !sem || !phone || !guardian || !email || !rawDue || !dueDate) {
+      return 'Please fill in all fields before continuing.';
+    }
+    if (sem.length > 80) {
+      return 'Semester name must be 80 characters or fewer.';
+    }
+    if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) {
+      return 'Enter a valid email address.';
+    }
+    if (!/^[0-9+\- ]{10,16}$/.test(phone) || !/^[0-9+\- ]{10,16}$/.test(guardian)) {
+      return 'Enter valid student and guardian phone numbers (10–16 digits).';
+    }
+    const parsedDue = Number(rawDue);
+    if (!Number.isFinite(parsedDue) || parsedDue < 0 || parsedDue > 100000000) {
+      return 'Due amount must be a number between 0 and 100,000,000.';
+    }
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(dueDate)) {
+      return 'Enter a valid due payment date (YYYY-MM-DD).';
+    }
+    return null;
+  }
+
+  function handleReviewEditChanges(e: FormEvent) {
+    e.preventDefault();
+    const validationError = validateEditDraft();
+    if (validationError) {
+      setEditError(validationError);
+      return;
+    }
+    setEditError('');
+    setEditConfirmStep(true);
+  }
+
+  async function handleSaveEditedRecord() {
+    if (!token || !editingFullRecord) return;
+    const validationError = validateEditDraft();
+    if (validationError) {
+      setEditError(validationError);
+      setEditConfirmStep(false);
+      return;
+    }
+    setSavingEdit(true);
+    setEditError('');
+    setStatusMessage(null);
+    try {
+      const headers: Record<string, string> = {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      };
+      if (googleToken) {
+        headers['X-Google-Token'] = googleToken;
+      }
+      const cleanedDue = editDraft.due.replace(/,/g, '').trim();
+      const res = await fetch('/api/admin/record-update', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          recordId: editingFullRecord.id,
+          studentId: editDraft.studentId.trim().toUpperCase(),
+          dept: editDraft.dept,
+          semesterName: editDraft.semesterName.trim(),
+          phone: editDraft.phone.trim(),
+          guardian: editDraft.guardian.trim(),
+          email: editDraft.email.trim().toLowerCase(),
+          due: cleanedDue,
+          dueDate: editDraft.dueDate.trim(),
+        }),
+      });
+      if (res.status === 401) {
+        onUnauthorized();
+        return;
+      }
+      const data = (await res.json()) as {
+        ok?: boolean;
+        error?: string;
+        sheetSynced?: boolean;
+        sheetSyncError?: string;
+      };
+      if (!res.ok || !data.ok) {
+        setEditError(data.error || 'Failed to update record.');
+        setEditConfirmStep(false);
+        return;
+      }
+      const sheetNote = data.sheetSynced
+        ? ' Google Sheet updated.'
+        : data.sheetSyncError
+          ? ` Sheet sync pending: ${data.sheetSyncError}`
+          : ' Sheet sync pending.';
+      setStatusMessage({
+        text: `Updated record for ${editDraft.studentId.trim().toUpperCase()}.${sheetNote}`,
+        tone: data.sheetSyncError ? 'err' : 'ok',
+      });
+      setEditingFullRecord(null);
+      setEditConfirmStep(false);
+      await fetchRecords();
+    } catch {
+      setEditError('Network error saving changes.');
+      setEditConfirmStep(false);
+    } finally {
+      setSavingEdit(false);
+    }
+  }
+
+  async function handleConfirmRejectRecord() {
+    if (!confirmRejectRecord) return;
+    setRejecting(true);
+    try {
+      await executeAction(confirmRejectRecord.id, 'reject');
+    } finally {
+      setRejecting(false);
+      setConfirmRejectRecord(null);
+    }
+  }
+
+  async function handleConfirmDeleteRecord() {
+    if (!token || !confirmDeleteRecord) return;
+    const target = confirmDeleteRecord;
+    setDeleting(true);
+    setStatusMessage(null);
+    try {
+      const headers: Record<string, string> = {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      };
+      if (googleToken) {
+        headers['X-Google-Token'] = googleToken;
+      }
+      const res = await fetch('/api/admin/record-delete', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ recordId: target.id }),
+      });
+      if (res.status === 401) {
+        onUnauthorized();
+        return;
+      }
+      const data = (await res.json()) as {
+        ok?: boolean;
+        error?: string;
+        sheetDeleted?: boolean;
+        sheetNote?: string;
+      };
+      if (!res.ok || !data.ok) {
+        setStatusMessage({ text: data.error || 'Failed to remove record.', tone: 'err' });
+        return;
+      }
+      const sheetInfo = data.sheetDeleted
+        ? ' Also removed from Google Sheet.'
+        : data.sheetNote
+          ? ` ${data.sheetNote}`
+          : '';
+      setStatusMessage({
+        text: `Removed record for ${target.studentId} (${target.semesterName || target.pdate}).${sheetInfo}`,
+        tone: 'ok',
+      });
+      setConfirmDeleteRecord(null);
+      await fetchRecords();
+    } catch {
+      setStatusMessage({ text: 'Network error removing record.', tone: 'err' });
+    } finally {
+      setDeleting(false);
+    }
   }
 
   const todayIso = dashboard?.todayIso || '';
@@ -1526,6 +1747,7 @@ export function AdminConsoleView({
                     ['', 'All'],
                     ['Pending', 'Pending'],
                     ['Approved', 'Approved'],
+                    ['Rejected', 'Rejected'],
                     ['Paid', 'Paid'],
                     ['overdue', 'Overdue'],
                   ] as const
@@ -1687,7 +1909,9 @@ export function AdminConsoleView({
                               className={`inline-block rounded-md px-2 py-0.5 text-[11px] font-semibold ${
                                 r.status === 'Approved'
                                   ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300'
-                                  : 'bg-amber-50 text-amber-700 dark:bg-amber-950/60 dark:text-amber-300'
+                                  : r.status === 'Rejected'
+                                    ? 'bg-rose-100 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300'
+                                    : 'bg-amber-50 text-amber-700 dark:bg-amber-950/60 dark:text-amber-300'
                               }`}
                             >
                               {r.status}
@@ -1768,7 +1992,7 @@ export function AdminConsoleView({
                           </td>
                           <td className="px-2.5 py-2.5 text-right whitespace-nowrap">
                             <div className="inline-flex items-center gap-1">
-                              {r.status === 'Approved' ? (
+                              {r.status === 'Approved' || r.status === 'Rejected' ? (
                                 <button
                                   type="button"
                                   disabled={busy}
@@ -1832,6 +2056,39 @@ export function AdminConsoleView({
                                   </button>
                                 </>
                               )}
+
+                              <button
+                                type="button"
+                                disabled={busy}
+                                title="Edit record details"
+                                onClick={() => openFullEditModal(r)}
+                                className="inline-flex items-center gap-1 rounded-md border border-indigo-200 bg-indigo-50/70 px-2 py-1 text-xs font-medium text-indigo-700 hover:bg-indigo-100 disabled:opacity-50 dark:border-indigo-800 dark:bg-indigo-950/50 dark:text-indigo-300 dark:hover:bg-indigo-950/80"
+                              >
+                                <Pencil className="h-3 w-3" />
+                                Edit
+                              </button>
+                              {r.status !== 'Rejected' && (
+                                <button
+                                  type="button"
+                                  disabled={busy}
+                                  title="Reject this permission request"
+                                  onClick={() => setConfirmRejectRecord(r)}
+                                  className="inline-flex items-center gap-1 rounded-md border border-amber-300 bg-amber-50 px-2 py-1 text-xs font-medium text-amber-800 hover:bg-amber-100 disabled:opacity-50 dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-300 dark:hover:bg-amber-950/80"
+                                >
+                                  <Ban className="h-3 w-3" />
+                                  Reject
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                disabled={busy}
+                                title="Remove record permanently"
+                                onClick={() => setConfirmDeleteRecord(r)}
+                                className="inline-flex items-center gap-1 rounded-md border border-rose-300 bg-rose-50 px-2 py-1 text-xs font-medium text-rose-700 hover:bg-rose-100 disabled:opacity-50 dark:border-rose-800 dark:bg-rose-950/50 dark:text-rose-300 dark:hover:bg-rose-950/80"
+                              >
+                                <Trash2 className="h-3 w-3" />
+                                Remove
+                              </button>
                             </div>
                           </td>
                         </tr>
@@ -2591,6 +2848,557 @@ export function AdminConsoleView({
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+      {/* Full Record Edit Modal + Confirm Edit Popup */}
+      {editingFullRecord && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="edit-record-title"
+          className="fixed inset-0 z-[60] flex items-center justify-center overflow-y-auto bg-slate-950/55 p-4 backdrop-blur-xs"
+        >
+          <div className="my-4 w-full max-w-xl rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl dark:border-slate-700 dark:bg-slate-900">
+            {!editConfirmStep ? (
+              <>
+                <div className="flex items-start justify-between gap-3">
+                  <div>
+                    <h2
+                      id="edit-record-title"
+                      className="text-lg font-bold text-slate-900 dark:text-white"
+                    >
+                      Edit Student Record
+                    </h2>
+                    <p className="mt-0.5 text-xs text-slate-500 font-mono-tabular dark:text-slate-400">
+                      Submitted: {editingFullRecord.pdate} · Current ID: {editingFullRecord.studentId}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    aria-label="Close edit dialog"
+                    onClick={() => setEditingFullRecord(null)}
+                    className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
+                </div>
+
+                {editError && (
+                  <div
+                    role="alert"
+                    className="mt-3 flex items-start gap-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-800 dark:border-red-900/60 dark:bg-red-950/50 dark:text-red-300"
+                  >
+                    <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                    <span>{editError}</span>
+                  </div>
+                )}
+
+                <form onSubmit={handleReviewEditChanges} className="mt-4 space-y-3.5">
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    <div>
+                      <label
+                        htmlFor="edit-student-id"
+                        className="block text-xs font-semibold text-slate-800 dark:text-slate-200"
+                      >
+                        Student ID
+                      </label>
+                      <input
+                        id="edit-student-id"
+                        type="text"
+                        value={editDraft.studentId}
+                        onChange={(e) =>
+                          setEditDraft((prev) => ({ ...prev, studentId: e.target.value }))
+                        }
+                        className="mt-1 block w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-mono-tabular text-slate-900 focus:border-indigo-500 focus:outline-2 focus:outline-indigo-500/20 dark:border-slate-700 dark:bg-slate-800 dark:text-white"
+                      />
+                    </div>
+
+                    <div>
+                      <label
+                        htmlFor="edit-dept"
+                        className="block text-xs font-semibold text-slate-800 dark:text-slate-200"
+                      >
+                        Department
+                      </label>
+                      <select
+                        id="edit-dept"
+                        value={editDraft.dept}
+                        onChange={(e) =>
+                          setEditDraft((prev) => ({ ...prev, dept: e.target.value as DeptCode }))
+                        }
+                        className="mt-1 block w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-indigo-500 focus:outline-2 focus:outline-indigo-500/20 dark:border-slate-700 dark:bg-slate-800 dark:text-white"
+                      >
+                        {DEPTS.map((d) => (
+                          <option key={d} value={d}>
+                            {d}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+
+                  <div>
+                    <label
+                      htmlFor="edit-semester"
+                      className="block text-xs font-semibold text-slate-800 dark:text-slate-200"
+                    >
+                      Semester
+                    </label>
+                    <div className="mt-1 flex flex-wrap gap-1.5">
+                      {semesterButtons.map((preset) => (
+                        <button
+                          key={preset}
+                          type="button"
+                          onClick={() =>
+                            setEditDraft((prev) => ({ ...prev, semesterName: preset }))
+                          }
+                          className={`rounded-md border px-2 py-0.5 text-[11px] font-medium transition-colors ${
+                            editDraft.semesterName === preset
+                              ? 'border-indigo-600 bg-indigo-600 text-white'
+                              : 'border-slate-300 bg-white text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300'
+                          }`}
+                        >
+                          {preset}
+                        </button>
+                      ))}
+                    </div>
+                    <input
+                      id="edit-semester"
+                      type="text"
+                      maxLength={80}
+                      value={editDraft.semesterName}
+                      onChange={(e) =>
+                        setEditDraft((prev) => ({ ...prev, semesterName: e.target.value }))
+                      }
+                      className="mt-1.5 block w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-indigo-500 focus:outline-2 focus:outline-indigo-500/20 dark:border-slate-700 dark:bg-slate-800 dark:text-white"
+                    />
+                  </div>
+
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    <div>
+                      <label
+                        htmlFor="edit-phone"
+                        className="block text-xs font-semibold text-slate-800 dark:text-slate-200"
+                      >
+                        Student Phone
+                      </label>
+                      <input
+                        id="edit-phone"
+                        type="text"
+                        value={editDraft.phone}
+                        onChange={(e) =>
+                          setEditDraft((prev) => ({ ...prev, phone: e.target.value }))
+                        }
+                        className="mt-1 block w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-mono-tabular text-slate-900 focus:border-indigo-500 focus:outline-2 focus:outline-indigo-500/20 dark:border-slate-700 dark:bg-slate-800 dark:text-white"
+                      />
+                    </div>
+                    <div>
+                      <label
+                        htmlFor="edit-guardian"
+                        className="block text-xs font-semibold text-slate-800 dark:text-slate-200"
+                      >
+                        Guardian Phone
+                      </label>
+                      <input
+                        id="edit-guardian"
+                        type="text"
+                        value={editDraft.guardian}
+                        onChange={(e) =>
+                          setEditDraft((prev) => ({ ...prev, guardian: e.target.value }))
+                        }
+                        className="mt-1 block w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-mono-tabular text-slate-900 focus:border-indigo-500 focus:outline-2 focus:outline-indigo-500/20 dark:border-slate-700 dark:bg-slate-800 dark:text-white"
+                      />
+                    </div>
+                  </div>
+
+                  <div>
+                    <label
+                      htmlFor="edit-email"
+                      className="block text-xs font-semibold text-slate-800 dark:text-slate-200"
+                    >
+                      Email
+                    </label>
+                    <input
+                      id="edit-email"
+                      type="email"
+                      value={editDraft.email}
+                      onChange={(e) =>
+                        setEditDraft((prev) => ({ ...prev, email: e.target.value }))
+                      }
+                      className="mt-1 block w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-indigo-500 focus:outline-2 focus:outline-indigo-500/20 dark:border-slate-700 dark:bg-slate-800 dark:text-white"
+                    />
+                  </div>
+
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    <div>
+                      <label
+                        htmlFor="edit-due"
+                        className="block text-xs font-semibold text-slate-800 dark:text-slate-200"
+                      >
+                        Due Amount (BDT)
+                      </label>
+                      <input
+                        id="edit-due"
+                        type="number"
+                        min="0"
+                        max="100000000"
+                        step="any"
+                        inputMode="decimal"
+                        value={editDraft.due}
+                        onChange={(e) =>
+                          setEditDraft((prev) => ({ ...prev, due: e.target.value }))
+                        }
+                        className="mt-1 block w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-mono-tabular text-slate-900 focus:border-indigo-500 focus:outline-2 focus:outline-indigo-500/20 dark:border-slate-700 dark:bg-slate-800 dark:text-white"
+                      />
+                      {editDraft.due.trim() !== '' &&
+                        Number.isFinite(Number(editDraft.due.replace(/,/g, '').trim())) &&
+                        Number(editDraft.due.replace(/,/g, '').trim()) >= 0 && (
+                          <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
+                            Email wording:{' '}
+                            <span className="font-semibold text-indigo-700 dark:text-sky-400">
+                              {getPaymentTerminology(editDraft.due)}
+                            </span>
+                          </p>
+                        )}
+                    </div>
+                    <div>
+                      <label
+                        htmlFor="edit-due-date"
+                        className="block text-xs font-semibold text-slate-800 dark:text-slate-200"
+                      >
+                        Due Payment Date
+                      </label>
+                      <input
+                        id="edit-due-date"
+                        type="date"
+                        value={editDraft.dueDate}
+                        onChange={(e) =>
+                          setEditDraft((prev) => ({ ...prev, dueDate: e.target.value }))
+                        }
+                        className="mt-1 block w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-mono-tabular text-slate-900 focus:border-indigo-500 focus:outline-2 focus:outline-indigo-500/20 dark:border-slate-700 dark:bg-slate-800 dark:text-white"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="flex items-center justify-end gap-2 pt-2">
+                    <button
+                      type="button"
+                      onClick={() => setEditingFullRecord(null)}
+                      className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="submit"
+                      className="rounded-lg bg-gradient-to-r from-[#1f4e79] to-indigo-600 px-4 py-2 text-xs font-semibold text-white hover:opacity-95"
+                    >
+                      Review Changes
+                    </button>
+                  </div>
+                </form>
+              </>
+            ) : (
+              (() => {
+                const diffs: Array<{ label: string; before: string; after: string }> = [];
+                const nextSid = editDraft.studentId.trim().toUpperCase();
+                const nextSem = editDraft.semesterName.trim();
+                const nextPhone = editDraft.phone.trim();
+                const nextGuardian = editDraft.guardian.trim();
+                const nextEmail = editDraft.email.trim().toLowerCase();
+                const nextDueClean = editDraft.due.replace(/,/g, '').trim();
+                const prevDueClean = String(editingFullRecord.due ?? '').replace(/,/g, '').trim();
+
+                if (nextSid !== editingFullRecord.studentId.toUpperCase()) {
+                  diffs.push({
+                    label: 'Student ID',
+                    before: editingFullRecord.studentId,
+                    after: nextSid,
+                  });
+                }
+                if (editDraft.dept !== editingFullRecord.dept) {
+                  diffs.push({
+                    label: 'Department',
+                    before: editingFullRecord.dept,
+                    after: editDraft.dept,
+                  });
+                }
+                if (nextSem !== (editingFullRecord.semesterName || '')) {
+                  diffs.push({
+                    label: 'Semester',
+                    before: editingFullRecord.semesterName || '—',
+                    after: nextSem,
+                  });
+                }
+                if (nextPhone !== editingFullRecord.phone) {
+                  diffs.push({
+                    label: 'Student Phone',
+                    before: editingFullRecord.phone,
+                    after: nextPhone,
+                  });
+                }
+                if (nextGuardian !== editingFullRecord.guardian) {
+                  diffs.push({
+                    label: 'Guardian Phone',
+                    before: editingFullRecord.guardian,
+                    after: nextGuardian,
+                  });
+                }
+                if (nextEmail !== editingFullRecord.email.toLowerCase()) {
+                  diffs.push({
+                    label: 'Email',
+                    before: editingFullRecord.email,
+                    after: nextEmail,
+                  });
+                }
+                if (Number(nextDueClean) !== Number(prevDueClean)) {
+                  diffs.push({
+                    label: 'Due Amount',
+                    before: `${formatDueAmount(prevDueClean)} BDT`,
+                    after: `${formatDueAmount(nextDueClean)} BDT`,
+                  });
+                }
+                if (editDraft.dueDate !== editingFullRecord.dueDate) {
+                  diffs.push({
+                    label: 'Due Payment Date',
+                    before: editingFullRecord.dueDate,
+                    after: editDraft.dueDate,
+                  });
+                }
+
+                return (
+                  <>
+                    <div className="flex items-start gap-3">
+                      <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-indigo-50 text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300">
+                        <Pencil className="h-5 w-5" />
+                      </div>
+                      <div>
+                        <h2
+                          id="edit-record-title"
+                          className="text-lg font-bold text-slate-900 dark:text-white"
+                        >
+                          Confirm Record Changes?
+                        </h2>
+                        <p className="mt-0.5 text-xs text-slate-600 dark:text-slate-400">
+                          Review the updates for{' '}
+                          <span className="font-mono-tabular font-semibold text-slate-900 dark:text-white">
+                            {editingFullRecord.studentId}
+                          </span>{' '}
+                          ({editingFullRecord.pdate}) before saving and syncing to Google Sheet.
+                        </p>
+                      </div>
+                    </div>
+
+                    {diffs.length === 0 ? (
+                      <div className="mt-4 rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 text-xs text-slate-600 dark:border-slate-700 dark:bg-slate-800/70 dark:text-slate-300">
+                        No fields were modified. You can go back to edit or cancel.
+                      </div>
+                    ) : (
+                      <div className="mt-4 overflow-hidden rounded-xl border border-slate-200 dark:border-slate-700">
+                        <table className="w-full text-left text-xs">
+                          <thead>
+                            <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-semibold text-slate-600 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300">
+                              <th className="px-3 py-2">Field</th>
+                              <th className="px-3 py-2">Before</th>
+                              <th className="px-3 py-2">After</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-slate-200 dark:divide-slate-700">
+                            {diffs.map((item) => (
+                              <tr key={item.label}>
+                                <td className="px-3 py-2 font-semibold text-slate-700 dark:text-slate-200">
+                                  {item.label}
+                                </td>
+                                <td className="px-3 py-2 text-slate-500 line-through dark:text-slate-400">
+                                  {item.before}
+                                </td>
+                                <td className="px-3 py-2 font-semibold text-indigo-700 dark:text-sky-300">
+                                  {item.after}
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    )}
+
+                    <div className="mt-6 flex items-center justify-end gap-2">
+                      <button
+                        type="button"
+                        disabled={savingEdit}
+                        onClick={() => setEditConfirmStep(false)}
+                        className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+                      >
+                        Back
+                      </button>
+                      <button
+                        type="button"
+                        disabled={savingEdit || diffs.length === 0}
+                        onClick={() => void handleSaveEditedRecord()}
+                        className="rounded-lg bg-gradient-to-r from-[#1f4e79] to-indigo-600 px-4 py-2 text-xs font-semibold text-white hover:opacity-95 disabled:opacity-60"
+                      >
+                        {savingEdit ? 'Saving & Syncing…' : 'Confirm & Save'}
+                      </button>
+                    </div>
+                  </>
+                );
+              })()
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Confirm Reject Popup */}
+      {confirmRejectRecord && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="reject-confirm-title"
+          className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-950/55 p-4 backdrop-blur-xs"
+        >
+          <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl dark:border-slate-700 dark:bg-slate-900">
+            <div className="flex items-start gap-3">
+              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-amber-100 text-amber-800 dark:bg-amber-950/70 dark:text-amber-300">
+                <Ban className="h-5 w-5" />
+              </div>
+              <div>
+                <h2
+                  id="reject-confirm-title"
+                  className="text-lg font-bold text-slate-900 dark:text-white"
+                >
+                  Reject Permission Request?
+                </h2>
+                <p className="mt-1 text-xs leading-relaxed text-slate-600 dark:text-slate-400">
+                  This will mark the request as <strong>Rejected</strong> and sync the updated status
+                  to Google Sheet. Rejected students are allowed to submit a corrected application in
+                  the same semester.
+                </p>
+              </div>
+            </div>
+
+            <div className="mt-4 space-y-1.5 rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 text-xs dark:border-slate-700 dark:bg-slate-800/70">
+              <div className="flex justify-between gap-3">
+                <span className="text-slate-500 dark:text-slate-400">Student ID</span>
+                <span className="font-mono-tabular font-semibold text-slate-900 dark:text-white">
+                  {confirmRejectRecord.studentId} ({confirmRejectRecord.dept})
+                </span>
+              </div>
+              <div className="flex justify-between gap-3">
+                <span className="text-slate-500 dark:text-slate-400">Semester</span>
+                <span className="font-semibold text-slate-900 dark:text-white">
+                  {confirmRejectRecord.semesterName || '—'}
+                </span>
+              </div>
+              <div className="flex justify-between gap-3">
+                <span className="text-slate-500 dark:text-slate-400">Due Amount</span>
+                <span className="font-mono-tabular font-semibold text-slate-900 dark:text-white">
+                  {formatDueAmount(confirmRejectRecord.due)} BDT
+                </span>
+              </div>
+              <div className="flex justify-between gap-3">
+                <span className="text-slate-500 dark:text-slate-400">Email</span>
+                <span className="truncate font-medium text-slate-900 dark:text-white">
+                  {confirmRejectRecord.email}
+                </span>
+              </div>
+            </div>
+
+            <div className="mt-6 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                disabled={rejecting}
+                onClick={() => setConfirmRejectRecord(null)}
+                className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={rejecting}
+                onClick={() => void handleConfirmRejectRecord()}
+                className="rounded-lg bg-amber-600 px-4 py-2 text-xs font-semibold text-white hover:bg-amber-700 disabled:opacity-60"
+              >
+                {rejecting ? 'Rejecting…' : 'Confirm Reject'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Confirm Remove Popup */}
+      {confirmDeleteRecord && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="delete-confirm-title"
+          className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-950/55 p-4 backdrop-blur-xs"
+        >
+          <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl dark:border-slate-700 dark:bg-slate-900">
+            <div className="flex items-start gap-3">
+              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-rose-100 text-rose-700 dark:bg-rose-950/70 dark:text-rose-300">
+                <AlertTriangle className="h-5 w-5" />
+              </div>
+              <div>
+                <h2
+                  id="delete-confirm-title"
+                  className="text-lg font-bold text-slate-900 dark:text-white"
+                >
+                  Remove Student Record?
+                </h2>
+                <p className="mt-1 text-xs leading-relaxed text-slate-600 dark:text-slate-400">
+                  This permanently deletes the record and any uploaded PDF from the system
+                  {googleToken
+                    ? ' and removes the matching row from Google Sheet automatically.'
+                    : '. Reconnect Google first if you also want the Google Sheet row deleted automatically.'}
+                </p>
+              </div>
+            </div>
+
+            <div className="mt-4 space-y-1.5 rounded-xl border border-rose-200 bg-rose-50/70 px-4 py-3 text-xs dark:border-rose-900/60 dark:bg-rose-950/30">
+              <div className="flex justify-between gap-3">
+                <span className="text-slate-600 dark:text-slate-400">Student ID</span>
+                <span className="font-mono-tabular font-semibold text-slate-900 dark:text-white">
+                  {confirmDeleteRecord.studentId} ({confirmDeleteRecord.dept})
+                </span>
+              </div>
+              <div className="flex justify-between gap-3">
+                <span className="text-slate-600 dark:text-slate-400">Semester</span>
+                <span className="font-semibold text-slate-900 dark:text-white">
+                  {confirmDeleteRecord.semesterName || '—'}
+                </span>
+              </div>
+              <div className="flex justify-between gap-3">
+                <span className="text-slate-600 dark:text-slate-400">Submitted Date</span>
+                <span className="font-mono-tabular font-semibold text-slate-900 dark:text-white">
+                  {confirmDeleteRecord.pdate}
+                </span>
+              </div>
+              <div className="flex justify-between gap-3">
+                <span className="text-slate-600 dark:text-slate-400">Due Amount</span>
+                <span className="font-mono-tabular font-semibold text-slate-900 dark:text-white">
+                  {formatDueAmount(confirmDeleteRecord.due)} BDT
+                </span>
+              </div>
+            </div>
+
+            <div className="mt-6 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                disabled={deleting}
+                onClick={() => setConfirmDeleteRecord(null)}
+                className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={deleting}
+                onClick={() => void handleConfirmDeleteRecord()}
+                className="rounded-lg bg-rose-600 px-4 py-2 text-xs font-semibold text-white hover:bg-rose-700 disabled:opacity-60"
+              >
+                {deleting ? 'Removing…' : 'Confirm Remove'}
+              </button>
+            </div>
           </div>
         </div>
       )}

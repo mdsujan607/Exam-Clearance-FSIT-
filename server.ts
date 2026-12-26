@@ -101,6 +101,7 @@ interface StoreData {
   emails: EmailLogEntry[];
   lastAutoReminderDate: string | null;
   emailTemplate?: string | null;
+  deletedKeys?: string[];
   sheetSettings: SheetSettings;
 }
 
@@ -1092,6 +1093,114 @@ async function syncRecordsDirectToSheetsApi(
   return { ok: true };
 }
 
+async function deleteRecordFromSheetsApi(
+  googleToken: string,
+  spreadsheetId: string,
+  record: PermissionRecord,
+  fallbackTab: string,
+): Promise<{ ok: boolean; deleted: boolean; error?: string; authExpired?: boolean }> {
+  if (!googleToken || !spreadsheetId) {
+    return { ok: false, deleted: false, error: 'Missing Google sign-in token or spreadsheet ID.' };
+  }
+  const tabName = sanitizeSheetTabName(record.semesterName || fallbackTab, fallbackTab);
+  const metaResp = await googleSheetsFetch(
+    googleToken,
+    `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}?fields=sheets.properties(sheetId,title)`,
+  );
+  if (!metaResp.ok) {
+    return {
+      ok: false,
+      deleted: false,
+      authExpired: metaResp.status === 401,
+      error: getGoogleErrorMessage(metaResp.data, 'Could not access Google Sheet.'),
+    };
+  }
+  const sheets = Array.isArray(metaResp.data.sheets)
+    ? (metaResp.data.sheets as Array<{ properties?: { sheetId?: number; title?: string } }>)
+    : [];
+  const targetSheet = sheets.find((s) => String(s.properties?.title || '') === tabName);
+  const sheetId = targetSheet?.properties?.sheetId;
+  if (typeof sheetId !== 'number') {
+    return { ok: true, deleted: false };
+  }
+
+  const readRange = encodeURIComponent(`${escapeSheetTitle(tabName)}!A2:O`);
+  const existingResp = await googleSheetsFetch(
+    googleToken,
+    `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${readRange}?valueRenderOption=FORMATTED_VALUE`,
+  );
+  if (!existingResp.ok) {
+    return {
+      ok: false,
+      deleted: false,
+      authExpired: existingResp.status === 401,
+      error: getGoogleErrorMessage(existingResp.data, `Could not read tab "${tabName}".`),
+    };
+  }
+  const rows = Array.isArray(existingResp.data.values)
+    ? (existingResp.data.values as string[][])
+    : [];
+  const targetSid = record.studentId.trim().toUpperCase();
+  const targetDate = record.pdate.trim();
+  const targetEmail = record.email.trim().toLowerCase();
+
+  let matchIndex = -1;
+  for (let i = 0; i < rows.length; i++) {
+    const row = rows[i] || [];
+    const rDate = String(row[1] || '').trim();
+    const rSid = String(row[2] || '').trim().toUpperCase();
+    const rEmail = String(row[8] || '').trim().toLowerCase();
+    if (rDate === targetDate && rSid === targetSid && (!targetEmail || rEmail === targetEmail)) {
+      matchIndex = i;
+      break;
+    }
+  }
+  if (matchIndex === -1) {
+    for (let i = 0; i < rows.length; i++) {
+      const row = rows[i] || [];
+      if (String(row[1] || '').trim() === targetDate && String(row[2] || '').trim().toUpperCase() === targetSid) {
+        matchIndex = i;
+        break;
+      }
+    }
+  }
+  if (matchIndex === -1) {
+    return { ok: true, deleted: false };
+  }
+
+  const rowNumberZeroBased = matchIndex + 1; // +1 for header row A1
+  const delResp = await googleSheetsFetch(
+    googleToken,
+    `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}:batchUpdate`,
+    {
+      method: 'POST',
+      body: JSON.stringify({
+        requests: [
+          {
+            deleteDimension: {
+              range: {
+                sheetId,
+                dimension: 'ROWS',
+                startIndex: rowNumberZeroBased,
+                endIndex: rowNumberZeroBased + 1,
+              },
+            },
+          },
+        ],
+      }),
+    },
+  );
+  if (!delResp.ok) {
+    return {
+      ok: false,
+      deleted: false,
+      authExpired: delResp.status === 401,
+      error: getGoogleErrorMessage(delResp.data, 'Could not remove row from Google Sheet.'),
+    };
+  }
+  return { ok: true, deleted: true };
+}
+
 interface RawSheetRowEntry {
   tabName: string;
   values: string[];
@@ -1112,10 +1221,14 @@ async function mergeSheetRowsIntoStore(
       const pdate = String(row[1] || '').trim();
       const studentId = String(row[2] || '').trim().toUpperCase();
       if (!pdate || !studentId) continue;
+      const deletedSet = new Set(Array.isArray(store.deletedKeys) ? store.deletedKeys : []);
+      if (deletedSet.has(`${pdate}|${studentId}`)) continue;
 
       const deptRaw = String(row[3] || '').trim() as DeptCode;
       const dept: DeptCode = DEPTS.includes(deptRaw) ? deptRaw : 'CSE';
       const statusRaw = String(row[9] || '').trim();
+      const parsedStatus: PermissionRecord['status'] =
+        statusRaw === 'Approved' ? 'Approved' : statusRaw === 'Rejected' ? 'Rejected' : 'Pending';
       const payRaw = String(row[11] || '').trim();
       const semesterFromRow = String(row[13] || '').trim();
       const fallbackSem =
@@ -1174,7 +1287,7 @@ async function mergeSheetRowsIntoStore(
           existing.due = String(row[6] || existing.due).trim();
           existing.dueDate = String(row[7] || existing.dueDate).trim();
           existing.email = String(row[8] || existing.email).trim().toLowerCase();
-          existing.status = statusRaw === 'Approved' ? 'Approved' : 'Pending';
+          existing.status = parsedStatus;
           existing.approved = String(row[10] || '').trim();
           existing.pay = payRaw === 'Paid' ? 'Paid' : 'Due';
           existing.remind = String(row[12] || '').trim();
@@ -1199,7 +1312,7 @@ async function mergeSheetRowsIntoStore(
           due: String(row[6] || '0').trim(),
           dueDate: String(row[7] || '').trim(),
           email: String(row[8] || '').trim().toLowerCase(),
-          status: statusRaw === 'Approved' ? 'Approved' : 'Pending',
+          status: parsedStatus,
           approved: String(row[10] || '').trim(),
           pay: payRaw === 'Paid' ? 'Paid' : 'Due',
           remind: String(row[12] || '').trim(),
@@ -1770,11 +1883,47 @@ async function startServer() {
       const result = await withLock(() => {
         const store = readStore();
         const today = formatDhakaDate();
-        const duplicate = store.records.some(
-          (r) => r.pdate === today && r.studentId.toUpperCase() === studentId,
-        );
-        if (duplicate) {
-          throw new Error(`Student ID ${studentId} has already submitted a request today.`);
+        const activeSemesterLabel = store.sheetSettings.semesterName || DEFAULT_SEMESTER_NAME;
+        const activeSemesterKey = activeSemesterLabel.trim().toLowerCase();
+        const exactSameSemDuplicate = store.records.find((r) => {
+          if (r.status === 'Rejected') return false;
+          const rSem = (r.semesterName || DEFAULT_SEMESTER_NAME).trim().toLowerCase();
+          if (rSem !== activeSemesterKey) return false;
+          return (
+            r.studentId.trim().toUpperCase() === studentId &&
+            r.email.trim().toLowerCase() === email &&
+            r.dept === dept
+          );
+        });
+        if (exactSameSemDuplicate) {
+          throw new Error(
+            `Duplicate submission: Student ID ${studentId} (${dept}, ${email}) has already submitted for "${activeSemesterLabel}".`,
+          );
+        }
+        const sameIdSameSem = store.records.find((r) => {
+          if (r.status === 'Rejected') return false;
+          const rSem = (r.semesterName || DEFAULT_SEMESTER_NAME).trim().toLowerCase();
+          if (rSem !== activeSemesterKey) return false;
+          return r.studentId.trim().toUpperCase() === studentId;
+        });
+        if (sameIdSameSem) {
+          throw new Error(
+            `Student ID ${studentId} already has an active submission (${sameIdSameSem.dept}, ${sameIdSameSem.email}) for "${activeSemesterLabel}".`,
+          );
+        }
+        const sameEmailDeptSameSem = store.records.find((r) => {
+          if (r.status === 'Rejected') return false;
+          const rSem = (r.semesterName || DEFAULT_SEMESTER_NAME).trim().toLowerCase();
+          if (rSem !== activeSemesterKey) return false;
+          return r.email.trim().toLowerCase() === email && r.dept === dept;
+        });
+        if (sameEmailDeptSameSem) {
+          throw new Error(
+            `Email ${email} (${dept}) already has an active submission under Student ID ${sameEmailDeptSameSem.studentId} for "${activeSemesterLabel}".`,
+          );
+        }
+        if (Array.isArray(store.deletedKeys) && store.deletedKeys.includes(`${today}|${studentId}`)) {
+          store.deletedKeys = store.deletedKeys.filter((k) => k !== `${today}|${studentId}`);
         }
         const nextRow =
           store.records.reduce((max, r) => (r.row > max ? r.row : max), 1) + 1;
@@ -2042,7 +2191,7 @@ async function startServer() {
     const targetEmailOverride =
       typeof req.body?.targetEmail === 'string' ? req.body.targetEmail.trim().toLowerCase() : '';
 
-    if (!recordId || !['approve', 'unapprove', 'paid', 'due'].includes(action)) {
+    if (!recordId || !['approve', 'unapprove', 'reject', 'paid', 'due'].includes(action)) {
       res.status(400).json({ error: 'Invalid action request.' });
       return;
     }
@@ -2092,6 +2241,9 @@ async function startServer() {
           }
         } else if (action === 'unapprove') {
           rec.status = 'Pending';
+          rec.approved = '';
+        } else if (action === 'reject') {
+          rec.status = 'Rejected';
           rec.approved = '';
         } else if (action === 'paid') {
           rec.pay = 'Paid';
@@ -2686,6 +2838,205 @@ async function startServer() {
         record: finalRecord,
         sheetSynced: synced,
         ...(sheetSyncError ? { sheetSyncError } : {}),
+      });
+    } catch (err) {
+      res.status(404).json({ error: err instanceof Error ? err.message : 'Record not found.' });
+    }
+  });
+
+  app.post('/api/admin/record-update', requireAdmin, async (req, res) => {
+    const body = req.body as Record<string, unknown>;
+    const clean = (v: unknown) =>
+      typeof v === 'string' || typeof v === 'number' ? String(v).trim() : '';
+
+    const recordId = clean(body.recordId);
+    const studentId = clean(body.studentId).toUpperCase();
+    const dept = clean(body.dept) as DeptCode;
+    const semesterName = cleanSemesterLabel(body.semesterName);
+    const phone = clean(body.phone);
+    const guardian = clean(body.guardian);
+    const email = clean(body.email).toLowerCase();
+    const rawDue = clean(body.due).replace(/,/g, '');
+    const dueDate = clean(body.dueDate);
+
+    if (!recordId || !studentId || !dept || !semesterName || !phone || !guardian || !email || !rawDue || !dueDate) {
+      res.status(400).json({ error: 'Please fill in all fields before saving.' });
+      return;
+    }
+    if (semesterName.length > 80) {
+      res.status(400).json({ error: 'Semester name must be 80 characters or fewer.' });
+      return;
+    }
+    if (!DEPTS.includes(dept)) {
+      res.status(400).json({ error: 'Please select a valid department.' });
+      return;
+    }
+    if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) {
+      res.status(400).json({ error: 'Enter a valid email address.' });
+      return;
+    }
+    if (!/^[0-9+\- ]{10,16}$/.test(phone) || !/^[0-9+\- ]{10,16}$/.test(guardian)) {
+      res.status(400).json({ error: 'Enter valid student and guardian phone numbers.' });
+      return;
+    }
+    const parsedDue = Number(rawDue);
+    if (!Number.isFinite(parsedDue) || parsedDue < 0 || parsedDue > 100000000) {
+      res.status(400).json({ error: 'Due amount must be a number between 0 and 100,000,000.' });
+      return;
+    }
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(dueDate)) {
+      res.status(400).json({ error: 'Enter a valid due payment date (YYYY-MM-DD).' });
+      return;
+    }
+    const normalizedDue = String(Math.round(parsedDue * 100) / 100);
+
+    try {
+      const updated = await withLock(() => {
+        const store = readStore();
+        const rec = store.records.find((r) => r.id === recordId);
+        if (!rec) throw new Error('Record not found.');
+
+        const targetSemKey = semesterName.toLowerCase();
+        const conflict = store.records.find((other) => {
+          if (other.id === recordId || other.status === 'Rejected') return false;
+          const otherSemKey = (other.semesterName || DEFAULT_SEMESTER_NAME).trim().toLowerCase();
+          if (otherSemKey !== targetSemKey) return false;
+          return (
+            other.studentId.trim().toUpperCase() === studentId ||
+            (other.email.trim().toLowerCase() === email && other.dept === dept)
+          );
+        });
+        if (conflict) {
+          throw new Error(
+            `Another active record already exists in "${semesterName}" for ${conflict.studentId} (${conflict.dept}, ${conflict.email}).`,
+          );
+        }
+
+        rec.studentId = studentId;
+        rec.dept = dept;
+        rec.semesterName = semesterName;
+        rec.phone = phone;
+        rec.guardian = guardian;
+        rec.email = email;
+        rec.due = normalizedDue;
+        rec.dueDate = dueDate;
+        if (rec.applicationFileId || rec.applicationFileUrl) {
+          rec.applicationFileName = buildApplicationPdfName(studentId, semesterName);
+        }
+        rec.sheetSynced = false;
+        writeStore(store);
+        return rec;
+      });
+
+      const snapshot = readStore();
+      const googleToken = getGoogleToken(req);
+      let finalRecord = updated;
+      let synced = false;
+      let sheetSyncError: string | undefined;
+      if (isValidAppsScriptWebhookUrl(snapshot.sheetSettings.webhookUrl || '')) {
+        const hookRes = await syncRecordsViaWebhook([updated], updated.semesterName, {
+          attachMissingPdfs: false,
+        });
+        if (hookRes.ok) {
+          synced = true;
+          finalRecord = readStore().records.find((r) => r.id === updated.id) || {
+            ...updated,
+            sheetSynced: true,
+          };
+        } else {
+          sheetSyncError = hookRes.error;
+        }
+      }
+      if (!synced && googleToken) {
+        const directRes = await syncRecordsDirectToSheetsApi(
+          googleToken,
+          snapshot.sheetSettings.spreadsheetId || DEFAULT_SHEET_ID,
+          [finalRecord],
+          finalRecord.semesterName || snapshot.sheetSettings.sheetName || DEFAULT_SHEET_NAME,
+        );
+        if (directRes.ok) {
+          synced = true;
+          sheetSyncError = undefined;
+          finalRecord = readStore().records.find((r) => r.id === updated.id) || {
+            ...finalRecord,
+            sheetSynced: true,
+          };
+        } else if (!sheetSyncError) {
+          sheetSyncError = directRes.error;
+        }
+      }
+      res.json({
+        ok: true,
+        record: finalRecord,
+        sheetSynced: synced,
+        ...(sheetSyncError ? { sheetSyncError } : {}),
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Unable to update record.';
+      res.status(msg.includes('not found') ? 404 : 409).json({ error: msg });
+    }
+  });
+
+  app.post('/api/admin/record-delete', requireAdmin, async (req, res) => {
+    const recordId = typeof req.body?.recordId === 'string' ? req.body.recordId.trim() : '';
+    if (!recordId) {
+      res.status(400).json({ error: 'Missing record ID.' });
+      return;
+    }
+
+    try {
+      const removed = await withLock(() => {
+        const store = readStore();
+        const idx = store.records.findIndex((r) => r.id === recordId);
+        if (idx === -1) throw new Error('Record not found.');
+        const [rec] = store.records.splice(idx, 1);
+        const delKey = `${rec.pdate}|${rec.studentId.toUpperCase()}`;
+        const existingKeys = Array.isArray(store.deletedKeys) ? store.deletedKeys : [];
+        if (!existingKeys.includes(delKey)) {
+          store.deletedKeys = [...existingKeys, delKey].slice(-500);
+        }
+        writeStore(store);
+        return rec;
+      });
+
+      if (removed.applicationFileId) {
+        const filePath = resolveUploadPath(removed.applicationFileId);
+        if (filePath && fs.existsSync(filePath)) {
+          try {
+            fs.unlinkSync(filePath);
+          } catch {
+            // ignore cleanup failure
+          }
+        }
+      }
+
+      const snapshot = readStore();
+      const googleToken = getGoogleToken(req);
+      let sheetDeleted = false;
+      let sheetNote: string | undefined;
+
+      if (googleToken) {
+        const delRes = await deleteRecordFromSheetsApi(
+          googleToken,
+          snapshot.sheetSettings.spreadsheetId || DEFAULT_SHEET_ID,
+          removed,
+          removed.semesterName || snapshot.sheetSettings.sheetName || DEFAULT_SHEET_NAME,
+        );
+        if (delRes.ok) {
+          sheetDeleted = delRes.deleted;
+        } else {
+          sheetNote = delRes.error;
+        }
+      } else {
+        sheetNote = 'Reconnect Google to also remove the row from Google Sheet automatically.';
+      }
+
+      res.json({
+        ok: true,
+        deletedId: removed.id,
+        studentId: removed.studentId,
+        sheetDeleted,
+        ...(sheetNote ? { sheetNote } : {}),
       });
     } catch (err) {
       res.status(404).json({ error: err instanceof Error ? err.message : 'Record not found.' });

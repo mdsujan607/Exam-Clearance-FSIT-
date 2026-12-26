@@ -7,9 +7,9 @@ export const SEMESTER_PRESETS = [
   'Spring 2027 (Registration)',
 ] as const;
 
-export type PermissionStatus = 'Pending' | 'Approved';
+export type PermissionStatus = 'Pending' | 'Approved' | 'Rejected';
 export type PaymentStatus = 'Due' | 'Paid';
-export type AdminActionType = 'approve' | 'unapprove' | 'paid' | 'due';
+export type AdminActionType = 'approve' | 'unapprove' | 'reject' | 'paid' | 'due';
 
 export interface PermissionRecord {
   id: string;

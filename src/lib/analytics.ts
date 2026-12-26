@@ -207,7 +207,7 @@ export function computeKpis(records: PermissionRecord[], todayIso: string): Dash
     }
 
     if (r.status === 'Approved') approvedApplications += 1;
-    else pendingApprovals += 1;
+    else if (r.status === 'Pending') pendingApprovals += 1;
   }
 
   return {
@@ -288,7 +288,7 @@ export function buildSemesterSeries(
       if (isRecordOverdue(r, todayIso)) bucket.overdueCount += 1;
     }
     if (r.status === 'Approved') bucket.approved += 1;
-    else bucket.pending += 1;
+    else if (r.status === 'Pending') bucket.pending += 1;
   }
 
   return Array.from(bucketMap.values())
@@ -363,7 +363,7 @@ export function buildYearSeries(
       if (isRecordOverdue(r, todayIso)) bucket.overdueCount += 1;
     }
     if (r.status === 'Approved') bucket.approved += 1;
-    else bucket.pending += 1;
+    else if (r.status === 'Pending') bucket.pending += 1;
     if (info.term === 'Spring') bucket.springCount += 1;
     else if (info.term === 'Summer') bucket.summerCount += 1;
     else if (info.term === 'Fall') bucket.fallCount += 1;
@@ -528,7 +528,7 @@ export function buildStudentSummaries(
         if (isRecordOverdue(r, todayIso)) overdueCount += 1;
       }
       if (r.status === 'Approved') approvedCount += 1;
-      else pendingCount += 1;
+      else if (r.status === 'Pending') pendingCount += 1;
     }
 
     let trend: StudentSummary['trend'] = 'single';

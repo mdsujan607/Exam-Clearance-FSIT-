@@ -412,7 +412,9 @@ export function StudentProfileModal({
                             className={`font-semibold ${
                               r.status === 'Approved'
                                 ? 'text-emerald-700 dark:text-emerald-400'
-                                : 'text-amber-700 dark:text-amber-400'
+                                : r.status === 'Rejected'
+                                  ? 'text-rose-700 dark:text-rose-400'
+                                  : 'text-amber-700 dark:text-amber-400'
                             }`}
                           >
                             {r.status}
