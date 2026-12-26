@@ -19,9 +19,21 @@ import {
   Pencil,
   Plus,
   ExternalLink,
+  LayoutDashboard,
+  CalendarRange,
+  CalendarDays,
+  Table2,
+  UserSearch,
+  Sun,
+  Moon,
+  Menu,
+  LogIn,
 } from 'lucide-react';
 import { GoogleSheetsPanel } from './GoogleSheetsPanel';
 import { StudentQrCodeModal } from './StudentQrCode';
+import { AnalyticsDashboard } from './AnalyticsDashboard';
+import { StudentHistoryDirectory } from './StudentHistoryDirectory';
+import { StudentProfileModal } from './StudentProfileModal';
 import {
   clearCachedGoogleToken,
   initGoogleAuth,
@@ -42,20 +54,31 @@ import {
   formatDueAmount,
   getPaymentTerminology,
 } from '../lib/emailTemplate';
+import {
+  getAvailableYears,
+  isRecordOverdue,
+  parseSemesterInfo,
+  type AcademicTerm,
+  type DashboardScope,
+} from '../lib/analytics';
 
 interface AdminConsoleViewProps {
   token: string | null;
+  isDark: boolean;
+  onToggleTheme: () => void;
   onAuthenticated: (token: string) => void;
   onUnauthorized: () => void;
   onOpenStudentForm: () => void;
   onSemesterUpdated?: (semesterName: string, semesterOptions?: string[]) => void;
 }
 
-type FilterMode = '' | 'Pending' | 'Approved' | 'overdue';
-type AdminSubTab = 'records' | 'sheets' | 'outbox';
+type FilterMode = '' | 'Pending' | 'Approved' | 'overdue' | 'Paid';
+type AdminSubTab = 'overview' | 'semester' | 'year' | 'records' | 'students' | 'sheets' | 'outbox';
 
 export function AdminConsoleView({
   token,
+  isDark,
+  onToggleTheme,
   onAuthenticated,
   onUnauthorized,
   onOpenStudentForm,
@@ -67,9 +90,13 @@ export function AdminConsoleView({
   const [authError, setAuthError] = useState('');
   const [authLoading, setAuthLoading] = useState(false);
 
-  const [subTab, setSubTab] = useState<AdminSubTab>('records');
+  const [subTab, setSubTab] = useState<AdminSubTab>('overview');
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState<FilterMode>('');
+  const [recordTermFilter, setRecordTermFilter] = useState<'All' | AcademicTerm>('All');
+  const [recordYearFilter, setRecordYearFilter] = useState<'All' | string>('All');
+
   const [dashboard, setDashboard] = useState<AdminDashboardResponse | null>(null);
   const [loadingData, setLoadingData] = useState(false);
   const [statusMessage, setStatusMessage] = useState<{ text: string; tone: 'ok' | 'err' } | null>(
@@ -107,6 +134,7 @@ export function AdminConsoleView({
   const [editingDueRecord, setEditingDueRecord] = useState<PermissionRecord | null>(null);
   const [recordDueDraft, setRecordDueDraft] = useState('');
   const [savingRecordDue, setSavingRecordDue] = useState(false);
+  const [profileStudentId, setProfileStudentId] = useState<string | null>(null);
   const [syncingBothWays, setSyncingBothWays] = useState(false);
   const autoTwoWayKeyRef = useRef<string | null>(null);
 
@@ -191,37 +219,33 @@ export function AdminConsoleView({
     }
   }, [token, loadAuthStatus]);
 
-  const fetchRecords = useCallback(
-    async (searchText: string) => {
-      if (!token) return;
-      setLoadingData(true);
-      try {
-        const params = new URLSearchParams();
-        if (searchText.trim()) params.set('q', searchText.trim());
-        const res = await fetch(`/api/admin/records?${params.toString()}`, {
-          headers: { Authorization: `Bearer ${token}` },
-        });
-        if (res.status === 401) {
-          onUnauthorized();
-          return;
-        }
-        const data = (await res.json()) as AdminDashboardResponse & { error?: string };
-        if (!res.ok) {
-          setStatusMessage({ text: data.error || 'Failed to load records.', tone: 'err' });
-          return;
-        }
-        setDashboard(data);
-        if (data.semesterName) {
-          onSemesterUpdated?.(data.semesterName, data.semesterOptions);
-        }
-      } catch {
-        setStatusMessage({ text: 'Network error loading records.', tone: 'err' });
-      } finally {
-        setLoadingData(false);
+  // Always load the FULL dataset so analytics & Student Due History never lose cross-semester records
+  const fetchRecords = useCallback(async () => {
+    if (!token) return;
+    setLoadingData(true);
+    try {
+      const res = await fetch('/api/admin/records', {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (res.status === 401) {
+        onUnauthorized();
+        return;
       }
-    },
-    [token, onUnauthorized, onSemesterUpdated],
-  );
+      const data = (await res.json()) as AdminDashboardResponse & { error?: string };
+      if (!res.ok) {
+        setStatusMessage({ text: data.error || 'Failed to load records.', tone: 'err' });
+        return;
+      }
+      setDashboard(data);
+      if (data.semesterName) {
+        onSemesterUpdated?.(data.semesterName, data.semesterOptions);
+      }
+    } catch {
+      setStatusMessage({ text: 'Network error loading records.', tone: 'err' });
+    } finally {
+      setLoadingData(false);
+    }
+  }, [token, onUnauthorized, onSemesterUpdated]);
 
   const runTwoWaySync = useCallback(
     async (options?: { silent?: boolean; tok?: string | null }) => {
@@ -283,7 +307,7 @@ export function AdminConsoleView({
             tone: data.pushError ? 'err' : 'ok',
           });
         }
-        await fetchRecords(query);
+        await fetchRecords();
       } catch {
         if (!options?.silent) {
           setStatusMessage({
@@ -295,10 +319,9 @@ export function AdminConsoleView({
         setSyncingBothWays(false);
       }
     },
-    [token, googleToken, onUnauthorized, handleGoogleTokenExpired, fetchRecords, query],
+    [token, googleToken, onUnauthorized, handleGoogleTokenExpired, fetchRecords],
   );
 
-  // Automatically restore & sync both ways whenever Admin opens console or Google connects
   useEffect(() => {
     if (!token || isCheckingGoogleAuth) return;
     const syncKey = `${token.slice(0, 12)}|${googleToken ? 'g1' : 'g0'}`;
@@ -390,8 +413,7 @@ export function AdminConsoleView({
     }
     const nextOptions = semesterButtons.filter((opt) => opt !== labelToRemove);
     const currentActive = dashboard?.semesterName || semesterButtons[0];
-    const nextActive =
-      currentActive === labelToRemove ? nextOptions[0] : currentActive;
+    const nextActive = currentActive === labelToRemove ? nextOptions[0] : currentActive;
     await saveSemesterSettings(
       { semesterName: nextActive, semesterOptions: nextOptions },
       `Removed "${labelToRemove}". Student Form updated.`,
@@ -401,11 +423,8 @@ export function AdminConsoleView({
 
   useEffect(() => {
     if (!token) return;
-    const handle = window.setTimeout(() => {
-      void fetchRecords(query);
-    }, 300);
-    return () => window.clearTimeout(handle);
-  }, [token, query, fetchRecords]);
+    void fetchRecords();
+  }, [token, fetchRecords]);
 
   async function handleSetupPin(e: FormEvent) {
     e.preventDefault();
@@ -525,7 +544,7 @@ export function AdminConsoleView({
         handleGoogleTokenExpired(
           'Approval was saved, but your Google session expired before Gmail could send the email. Sign in with Google again.',
         );
-        await fetchRecords(query);
+        await fetchRecords();
         return;
       }
       const labelMap: Record<AdminActionType, string> = {
@@ -548,7 +567,7 @@ export function AdminConsoleView({
         text: `${labelMap[action]}${sheetNote}`,
         tone: data.sheetSyncError ? 'err' : 'ok',
       });
-      await fetchRecords(query);
+      await fetchRecords();
     } catch {
       setStatusMessage({ text: 'Network error updating record.', tone: 'err' });
     } finally {
@@ -581,9 +600,7 @@ export function AdminConsoleView({
           'Content-Type': 'application/json',
           Authorization: `Bearer ${token}`,
         },
-        body: JSON.stringify(
-          mode === 'reset' ? { reset: true } : { template: nextTemplate },
-        ),
+        body: JSON.stringify(mode === 'reset' ? { reset: true } : { template: nextTemplate }),
       });
       if (res.status === 401) {
         onUnauthorized();
@@ -658,7 +675,7 @@ export function AdminConsoleView({
         handleGoogleTokenExpired(
           `Checked records (${sentCount} logged in Outbox), but your Google session expired before Gmail could send. Sign in with Google again.`,
         );
-        await fetchRecords(query);
+        await fetchRecords();
         return;
       }
       setStatusMessage({
@@ -670,7 +687,7 @@ export function AdminConsoleView({
             : 'Checked records: no new overdue reminders due right now.',
         tone: 'ok',
       });
-      await fetchRecords(query);
+      await fetchRecords();
     } catch {
       setStatusMessage({ text: 'Network error running reminders.', tone: 'err' });
     } finally {
@@ -778,7 +795,7 @@ export function AdminConsoleView({
         tone: 'ok',
       });
       setEditingSemesterRecord(null);
-      await fetchRecords(query);
+      await fetchRecords();
     } catch {
       setStatusMessage({ text: 'Network error updating record semester.', tone: 'err' });
     } finally {
@@ -842,7 +859,7 @@ export function AdminConsoleView({
         tone: data.sheetSynced ? 'ok' : 'err',
       });
       setEditingDueRecord(null);
-      await fetchRecords(query);
+      await fetchRecords();
     } catch {
       setStatusMessage({ text: 'Network error updating Due Amount.', tone: 'err' });
     } finally {
@@ -850,33 +867,26 @@ export function AdminConsoleView({
     }
   }
 
+  function openFollowupModal(r: PermissionRecord) {
+    setFollowupRecord(r);
+    setFollowupTargetEmail(r.email);
+    setCopiedSmsText(false);
+    setTemplateNotice(null);
+    setFollowupMessage(
+      buildStudentPaymentEmailBody({
+        studentId: r.studentId,
+        due: r.due,
+        dueDate: r.dueDate,
+        template: dashboard?.emailTemplate,
+      }),
+    );
+  }
+
   const todayIso = dashboard?.todayIso || '';
   const allRecords = useMemo(() => dashboard?.records ?? [], [dashboard]);
+  const allEmails = useMemo(() => dashboard?.emails ?? [], [dashboard]);
 
-  const metrics = useMemo(() => {
-    let pending = 0;
-    let approved = 0;
-    let overdueCount = 0;
-    let overdueBdt = 0;
-    for (const r of allRecords) {
-      if (r.status === 'Approved') approved += 1;
-      else pending += 1;
-      const isOverdue =
-        r.pay !== 'Paid' && /^\d{4}-\d{2}-\d{2}$/.test(r.dueDate) && todayIso && r.dueDate < todayIso;
-      if (isOverdue) {
-        overdueCount += 1;
-        const amt = Number(r.due);
-        if (!Number.isNaN(amt)) overdueBdt += amt;
-      }
-    }
-    return {
-      total: allRecords.length,
-      pending,
-      approved,
-      overdueCount,
-      overdueBdt,
-    };
-  }, [allRecords, todayIso]);
+  const availableYears = useMemo(() => getAvailableYears(allRecords), [allRecords]);
 
   const unsyncedCount = useMemo(
     () => allRecords.filter((r) => !r.sheetSynced).length,
@@ -884,14 +894,31 @@ export function AdminConsoleView({
   );
 
   const visibleRecords = useMemo(() => {
+    const q = query.trim().toLowerCase();
     return allRecords.filter((r) => {
-      const over =
-        r.pay !== 'Paid' && /^\d{4}-\d{2}-\d{2}$/.test(r.dueDate) && todayIso && r.dueDate < todayIso;
+      const info = parseSemesterInfo(r.semesterName, r.pdate, r.dueDate);
+      if (recordTermFilter !== 'All' && info.term !== recordTermFilter) return false;
+      if (recordYearFilter !== 'All' && info.year !== recordYearFilter) return false;
+      if (q) {
+        const hay = `${r.studentId} ${r.email} ${r.dept} ${r.phone} ${r.guardian} ${r.semesterName || ''}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      const over = isRecordOverdue(r, todayIso);
       if (!filter) return true;
-      if (filter === 'overdue') return Boolean(over);
+      if (filter === 'overdue') return over;
+      if (filter === 'Paid') return r.pay === 'Paid';
       return r.status === filter;
     });
-  }, [allRecords, filter, todayIso]);
+  }, [allRecords, query, filter, recordTermFilter, recordYearFilter, todayIso]);
+
+  const activeScope: DashboardScope | null =
+    subTab === 'overview'
+      ? 'overall'
+      : subTab === 'semester'
+        ? 'semester'
+        : subTab === 'year'
+          ? 'year'
+          : null;
 
   if (!token) {
     const needsSetup = authStatus && !authStatus.pinConfigured;
@@ -899,722 +926,877 @@ export function AdminConsoleView({
 
     return (
       <div className="mx-auto max-w-md px-4 py-14 sm:px-6">
-        <div className="rounded-lg border border-slate-200 border-t-4 border-t-[#1f4e79] bg-white p-6 sm:p-8">
-          <div className="flex items-center gap-2.5 text-[#1f4e79]">
-            <Lock className="h-5 w-5 shrink-0" />
-            <h1 className="text-xl font-bold text-slate-900">
-              {needsSetup ? 'Set Admin PIN' : 'Admin Login'}
-            </h1>
+        <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-lg dark:border-slate-800 dark:bg-slate-900">
+          <div className="h-1.5 w-full bg-gradient-to-r from-[#1f4e79] via-indigo-600 to-teal-500" />
+          <div className="p-6 sm:p-8">
+            <div className="flex items-center gap-2.5 text-indigo-700 dark:text-sky-400">
+              <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-indigo-50 dark:bg-indigo-950/60">
+                <Lock className="h-5 w-5 shrink-0" />
+              </div>
+              <h1 className="text-xl font-bold text-slate-900 dark:text-white">
+                {needsSetup ? 'Set Admin PIN' : 'Admin Login'}
+              </h1>
+            </div>
+            <p className="mt-2.5 text-sm leading-relaxed text-slate-600 dark:text-slate-400">
+              {needsSetup
+                ? 'No Admin PIN is configured yet. Create a PIN (minimum 4 characters) to protect the FSIT Admin Console.'
+                : 'Enter the FSIT Admin PIN to access the analytics dashboard, student due history, approvals, and automated reminders.'}
+            </p>
+
+            {needsSetup ? (
+              <form onSubmit={handleSetupPin} className="mt-6 space-y-4">
+                <div>
+                  <label
+                    htmlFor="setup-pin"
+                    className="block text-sm font-semibold text-slate-800 dark:text-slate-200"
+                  >
+                    Choose Admin PIN
+                  </label>
+                  <input
+                    id="setup-pin"
+                    type="password"
+                    value={pinInput}
+                    onChange={(e) => setPinInput(e.target.value)}
+                    placeholder="Enter new PIN"
+                    autoFocus
+                    className="mt-1.5 block w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm text-slate-900 focus:border-indigo-500 focus:outline-2 focus:outline-indigo-500/20 dark:border-slate-700 dark:bg-slate-800 dark:text-white"
+                  />
+                </div>
+                <div>
+                  <label
+                    htmlFor="confirm-pin"
+                    className="block text-sm font-semibold text-slate-800 dark:text-slate-200"
+                  >
+                    Confirm Admin PIN
+                  </label>
+                  <input
+                    id="confirm-pin"
+                    type="password"
+                    value={confirmPinInput}
+                    onChange={(e) => setConfirmPinInput(e.target.value)}
+                    placeholder="Re-enter PIN"
+                    className="mt-1.5 block w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm text-slate-900 focus:border-indigo-500 focus:outline-2 focus:outline-indigo-500/20 dark:border-slate-700 dark:bg-slate-800 dark:text-white"
+                  />
+                </div>
+
+                {authError && (
+                  <div
+                    role="alert"
+                    className="flex items-start gap-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-800 dark:border-red-900/60 dark:bg-red-950/50 dark:text-red-300"
+                  >
+                    <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-red-700 dark:text-red-400" />
+                    <span>{authError}</span>
+                  </div>
+                )}
+
+                <button
+                  type="submit"
+                  disabled={authLoading}
+                  className="w-full rounded-lg bg-gradient-to-r from-[#1f4e79] to-indigo-700 px-4 py-2.5 text-sm font-semibold text-white transition-opacity hover:opacity-95 disabled:opacity-60"
+                >
+                  {authLoading ? 'Saving PIN…' : 'Save PIN & Open Console'}
+                </button>
+              </form>
+            ) : (
+              <form onSubmit={handleLogin} className="mt-6 space-y-4">
+                <div>
+                  <label
+                    htmlFor="admin-pin"
+                    className="block text-sm font-semibold text-slate-800 dark:text-slate-200"
+                  >
+                    Admin PIN
+                  </label>
+                  <input
+                    id="admin-pin"
+                    type="password"
+                    value={pinInput}
+                    onChange={(e) => setPinInput(e.target.value)}
+                    placeholder="Enter Admin PIN"
+                    disabled={isLocked}
+                    autoFocus
+                    className="mt-1.5 block w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm text-slate-900 focus:border-indigo-500 focus:outline-2 focus:outline-indigo-500/20 disabled:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-white dark:disabled:bg-slate-800/50"
+                  />
+                </div>
+
+                {(authError || isLocked) && (
+                  <div
+                    role="alert"
+                    className="flex items-start gap-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-800 dark:border-red-900/60 dark:bg-red-950/50 dark:text-red-300"
+                  >
+                    <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-red-700 dark:text-red-400" />
+                    <span>
+                      {authError ||
+                        `Too many wrong attempts. Try again in ${Math.ceil(
+                          (authStatus?.retryAfterSeconds || 600) / 60,
+                        )} minute(s).`}
+                    </span>
+                  </div>
+                )}
+
+                <button
+                  type="submit"
+                  disabled={authLoading || isLocked}
+                  className="w-full rounded-lg bg-gradient-to-r from-[#1f4e79] to-indigo-700 px-4 py-2.5 text-sm font-semibold text-white transition-opacity hover:opacity-95 disabled:opacity-60"
+                >
+                  {authLoading ? 'Verifying…' : 'Login'}
+                </button>
+              </form>
+            )}
           </div>
-          <p className="mt-2 text-sm leading-relaxed text-slate-600">
-            {needsSetup
-              ? 'No Admin PIN is configured yet. Create a PIN (minimum 4 characters) to protect the FSIT Admin Console.'
-              : 'Enter the FSIT Admin PIN to review submissions, approve permissions, and manage reminders. Locks for 10 minutes after 5 wrong attempts.'}
-          </p>
-
-          {needsSetup ? (
-            <form onSubmit={handleSetupPin} className="mt-6 space-y-4">
-              <div>
-                <label htmlFor="setup-pin" className="block text-sm font-semibold text-slate-800">
-                  Choose Admin PIN
-                </label>
-                <input
-                  id="setup-pin"
-                  type="password"
-                  value={pinInput}
-                  onChange={(e) => setPinInput(e.target.value)}
-                  placeholder="Enter new PIN"
-                  autoFocus
-                  className="mt-1.5 block w-full rounded-md border border-slate-300 px-3 py-2.5 text-sm text-slate-900 focus:border-[#1f4e79] focus:outline-2 focus:outline-[#1f4e79]/20"
-                />
-              </div>
-              <div>
-                <label
-                  htmlFor="confirm-pin"
-                  className="block text-sm font-semibold text-slate-800"
-                >
-                  Confirm Admin PIN
-                </label>
-                <input
-                  id="confirm-pin"
-                  type="password"
-                  value={confirmPinInput}
-                  onChange={(e) => setConfirmPinInput(e.target.value)}
-                  placeholder="Re-enter PIN"
-                  className="mt-1.5 block w-full rounded-md border border-slate-300 px-3 py-2.5 text-sm text-slate-900 focus:border-[#1f4e79] focus:outline-2 focus:outline-[#1f4e79]/20"
-                />
-              </div>
-
-              {authError && (
-                <div
-                  role="alert"
-                  className="flex items-start gap-2 rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-800"
-                >
-                  <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-red-700" />
-                  <span>{authError}</span>
-                </div>
-              )}
-
-              <button
-                type="submit"
-                disabled={authLoading}
-                className="w-full rounded-md bg-[#1f4e79] px-4 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-[#163a5c] disabled:opacity-60"
-              >
-                {authLoading ? 'Saving PIN…' : 'Save PIN & Open Console'}
-              </button>
-            </form>
-          ) : (
-            <form onSubmit={handleLogin} className="mt-6 space-y-4">
-              <div>
-                <label htmlFor="admin-pin" className="block text-sm font-semibold text-slate-800">
-                  Admin PIN
-                </label>
-                <input
-                  id="admin-pin"
-                  type="password"
-                  value={pinInput}
-                  onChange={(e) => setPinInput(e.target.value)}
-                  placeholder="Enter Admin PIN"
-                  disabled={isLocked}
-                  autoFocus
-                  className="mt-1.5 block w-full rounded-md border border-slate-300 px-3 py-2.5 text-sm text-slate-900 focus:border-[#1f4e79] focus:outline-2 focus:outline-[#1f4e79]/20 disabled:bg-slate-100"
-                />
-              </div>
-
-              {(authError || isLocked) && (
-                <div
-                  role="alert"
-                  className="flex items-start gap-2 rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-800"
-                >
-                  <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-red-700" />
-                  <span>
-                    {authError ||
-                      `Too many wrong attempts. Try again in ${Math.ceil(
-                        (authStatus?.retryAfterSeconds || 600) / 60,
-                      )} minute(s).`}
-                  </span>
-                </div>
-              )}
-
-              <button
-                type="submit"
-                disabled={authLoading || isLocked}
-                className="w-full rounded-md bg-[#1f4e79] px-4 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-[#163a5c] disabled:opacity-60"
-              >
-                {authLoading ? 'Verifying…' : 'Login'}
-              </button>
-            </form>
-          )}
         </div>
       </div>
     );
   }
 
-  return (
-    <div className="mx-auto w-full px-4 py-6 sm:px-6 lg:px-8">
-      <div className="mb-6 flex flex-wrap items-end justify-between gap-4 border-b border-slate-200 pb-5">
-        <div>
-          <p className="text-sm font-medium text-[#1f4e79]">FSIT Exam Office · Admin Console</p>
-          <h1 className="mt-1 text-2xl font-bold tracking-tight text-slate-900">
-            Exam Permission and Commitment on Outstanding Dues and Followup
-          </h1>
+  const navGroups: Array<{
+    label: string;
+    items: Array<{
+      id: AdminSubTab;
+      label: string;
+      icon: React.ReactNode;
+      count?: number;
+      alert?: boolean;
+    }>;
+  }> = [
+    {
+      label: 'Analytics',
+      items: [
+        {
+          id: 'overview',
+          label: 'Overall Dashboard',
+          icon: <LayoutDashboard className="h-4 w-4" />,
+        },
+        {
+          id: 'semester',
+          label: 'Semester-wise',
+          icon: <CalendarRange className="h-4 w-4" />,
+        },
+        {
+          id: 'year',
+          label: 'Year-wise',
+          icon: <CalendarDays className="h-4 w-4" />,
+        },
+      ],
+    },
+    {
+      label: 'Operations',
+      items: [
+        {
+          id: 'records',
+          label: 'Permission Records',
+          icon: <Table2 className="h-4 w-4" />,
+          count: allRecords.length,
+        },
+        {
+          id: 'students',
+          label: 'Student History',
+          icon: <UserSearch className="h-4 w-4" />,
+        },
+      ],
+    },
+    {
+      label: 'Integrations',
+      items: [
+        {
+          id: 'sheets',
+          label: 'Google Sheets',
+          icon: <FileSpreadsheet className="h-4 w-4" />,
+          count: unsyncedCount > 0 ? unsyncedCount : undefined,
+          alert: unsyncedCount > 0,
+        },
+        {
+          id: 'outbox',
+          label: 'Email Outbox',
+          icon: <Mail className="h-4 w-4" />,
+          count: allEmails.length,
+        },
+      ],
+    },
+  ];
+
+  const currentTabTitle =
+    navGroups.flatMap((g) => g.items).find((item) => item.id === subTab)?.label || 'Admin Console';
+
+  function selectTab(next: AdminSubTab) {
+    setSubTab(next);
+    setMobileNavOpen(false);
+  }
+
+  const sidebarContent = (
+    <div className="flex h-full flex-col justify-between gap-5 p-4">
+      <div className="space-y-5">
+        <div className="px-2 pt-1">
+          <p className="text-[11px] font-semibold uppercase tracking-wider text-indigo-600 dark:text-sky-400">
+            FSIT Admin Portal
+          </p>
+          <p className="mt-0.5 text-sm font-bold text-slate-900 dark:text-white">
+            Dues &amp; Exam Clearance
+          </p>
+          <p className="mt-0.5 text-[11px] font-mono-tabular text-slate-500 dark:text-slate-400">
+            Dhaka: {dashboard?.todayDisplay || '—'}
+          </p>
         </div>
-        <div className="flex flex-wrap items-center gap-3 text-xs text-slate-600 font-mono-tabular">
-          <span>Dhaka Date: {dashboard?.todayDisplay || '—'}</span>
-          <span aria-hidden="true">·</span>
-          <span>
-            System Admin &amp; Backup:{' '}
-            {dashboard?.sheetSettings?.backupEmail || 'deanoffice-fsit@daffodilvarsity.edu.bd'}
+
+        <nav aria-label="Admin sections" className="space-y-5">
+          {navGroups.map((group) => (
+            <div key={group.label}>
+              <p className="mb-1.5 px-2.5 text-[11px] font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500">
+                {group.label}
+              </p>
+              <div className="space-y-1">
+                {group.items.map((item) => {
+                  const active = subTab === item.id;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => selectTab(item.id)}
+                      className={`flex w-full items-center justify-between gap-2 rounded-xl px-3 py-2 text-left text-xs font-semibold transition-all whitespace-nowrap ${
+                        active
+                          ? 'bg-gradient-to-r from-[#1f4e79] via-indigo-600 to-violet-600 text-white shadow-xs'
+                          : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-white'
+                      }`}
+                    >
+                      <span className="inline-flex items-center gap-2.5 min-w-0 truncate">
+                        {item.icon}
+                        <span className="truncate">{item.label}</span>
+                      </span>
+                      {typeof item.count === 'number' && (
+                        <span
+                          className={`rounded-md px-1.5 py-0.5 font-mono-tabular text-[10px] font-bold ${
+                            active
+                              ? 'bg-white/20 text-white'
+                              : item.alert
+                                ? 'bg-amber-100 text-amber-800 dark:bg-amber-950/70 dark:text-amber-300'
+                                : 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300'
+                          }`}
+                        >
+                          {item.count}
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          ))}
+        </nav>
+      </div>
+
+      <div className="space-y-2.5 border-t border-slate-200 pt-4 dark:border-slate-800">
+        {/* Theme Switcher */}
+        <button
+          type="button"
+          onClick={onToggleTheme}
+          className="flex w-full items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+        >
+          <span className="inline-flex items-center gap-2">
+            {isDark ? (
+              <Sun className="h-4 w-4 text-amber-400" />
+            ) : (
+              <Moon className="h-4 w-4 text-indigo-600" />
+            )}
+            <span>{isDark ? 'Light Theme' : 'Dark Theme'}</span>
           </span>
-          <span aria-hidden="true">·</span>
-          <span>Reminder Cycle: Every {dashboard?.remindEveryDays ?? 3} days at 09:00 AM</span>
-          <span aria-hidden="true">·</span>
+          <span className="text-[10px] text-slate-400">{isDark ? 'On' : 'Off'}</span>
+        </button>
+
+        {/* Google connection status card */}
+        <div className="rounded-xl border border-slate-200 bg-slate-50/80 p-3 text-xs dark:border-slate-700 dark:bg-slate-800/70">
           {googleToken ? (
-            <span className="font-sans font-medium text-emerald-700 whitespace-nowrap shrink-0">
-              Google Connected ({googleUser?.email || 'Gmail & Sheets'})
-            </span>
+            <div className="space-y-1">
+              <p className="font-semibold text-teal-700 dark:text-teal-400">Google Connected</p>
+              <p className="truncate text-[11px] text-slate-600 dark:text-slate-300">
+                {googleUser?.email || 'Gmail & Sheets active'}
+              </p>
+            </div>
           ) : !isCheckingGoogleAuth ? (
             <button
               type="button"
               onClick={() => void handleGoogleSignIn()}
               disabled={isSigningInGoogle}
-              className="font-sans rounded border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-60 whitespace-nowrap shrink-0"
+              className="flex w-full items-center justify-center gap-1.5 rounded-lg bg-[#1f4e79] px-2.5 py-2 text-[11px] font-semibold text-white transition-colors hover:bg-[#163a5c] disabled:opacity-60"
             >
+              <LogIn className="h-3.5 w-3.5" />
               {isSigningInGoogle
                 ? 'Connecting…'
                 : googleUser?.email
-                  ? `Reconnect ${googleUser.email}`
+                  ? 'Reconnect Google'
                   : 'Sign in with Google'}
             </button>
-          ) : null}
+          ) : (
+            <p className="text-[11px] text-slate-500">Checking Google session…</p>
+          )}
         </div>
       </div>
+    </div>
+  );
 
-      {/* 4-column flat summary strip */}
-      <div className="mb-6 grid grid-cols-2 divide-y divide-slate-200 overflow-hidden rounded-lg border border-slate-200 bg-white sm:grid-cols-4 sm:divide-x sm:divide-y-0">
-        <div className="p-4 sm:px-5">
-          <p className="text-xs font-medium text-slate-500">Total Submissions</p>
-          <p className="mt-1 text-2xl font-bold text-slate-900 font-mono-tabular">
-            {metrics.total}
-          </p>
-        </div>
-        <div className="p-4 sm:px-5">
-          <p className="text-xs font-medium text-slate-500">Pending Approval</p>
-          <p className="mt-1 text-2xl font-bold text-amber-700 font-mono-tabular">
-            {metrics.pending}
-          </p>
-        </div>
-        <div className="p-4 sm:px-5">
-          <p className="text-xs font-medium text-slate-500">Approved</p>
-          <p className="mt-1 text-2xl font-bold text-emerald-700 font-mono-tabular">
-            {metrics.approved}
-          </p>
-        </div>
-        <div className="p-4 sm:px-5">
-          <p className="text-xs font-medium text-slate-500">Overdue Unpaid</p>
-          <div className="mt-1 flex items-baseline gap-2">
-            <span className="text-2xl font-bold text-red-700 font-mono-tabular">
-              {metrics.overdueCount}
-            </span>
-            <span className="text-xs text-slate-500 font-mono-tabular">
-              ({metrics.overdueBdt.toLocaleString()} BDT)
-            </span>
-          </div>
-        </div>
-      </div>
+  return (
+    <div className="flex w-full min-h-[calc(100vh-140px)]">
+      {/* Desktop Sidebar */}
+      <aside className="hidden w-64 shrink-0 border-r border-slate-200 bg-white/95 backdrop-blur-xs lg:block dark:border-slate-800 dark:bg-slate-900/95">
+        <div className="sticky top-0 max-h-screen overflow-y-auto">{sidebarContent}</div>
+      </aside>
 
-      {/* Active Semester Name manual setup bar */}
-      <div className="mb-6 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-slate-200 bg-white px-4 py-3 sm:px-5">
-        <div className="flex flex-wrap items-center gap-2">
-          <span className="text-xs font-semibold text-slate-800 whitespace-nowrap shrink-0">
-            Active Semester{' '}
-            <span className="font-normal text-slate-500">(only selected shown to students):</span>
-          </span>
-          {semesterButtons.map((option) => {
-            const isActive = (dashboard?.semesterName || semesterButtons[0]) === option;
-            return (
-              <div
-                key={option}
-                className={`inline-flex items-center overflow-hidden rounded border transition-colors ${
-                  isActive
-                    ? 'border-[#1f4e79] bg-[#1f4e79] text-white'
-                    : 'border-slate-300 bg-white text-slate-700'
-                }`}
-              >
-                <button
-                  type="button"
-                  disabled={savingSemester}
-                  onClick={() =>
-                    void saveSemesterSettings(
-                      { semesterName: option },
-                      'Active semester set to "{name}" on Student Form.',
-                    )
-                  }
-                  className={`px-2.5 py-1 text-xs font-medium whitespace-nowrap shrink-0 transition-colors ${
-                    isActive ? 'hover:bg-[#163a5c]' : 'hover:bg-slate-50'
-                  }`}
-                >
-                  {option}
-                </button>
-                <button
-                  type="button"
-                  disabled={savingSemester || semesterButtons.length <= 1}
-                  onClick={() => void handleRemoveSemesterButton(option)}
-                  aria-label={`Remove ${option}`}
-                  title={
-                    semesterButtons.length <= 1
-                      ? 'Keep at least one semester button'
-                      : `Remove "${option}"`
-                  }
-                  className={`border-l px-1.5 py-1 transition-colors disabled:opacity-30 ${
-                    isActive
-                      ? 'border-white/25 hover:bg-[#163a5c]'
-                      : 'border-slate-200 text-slate-400 hover:bg-red-50 hover:text-red-700'
-                  }`}
-                >
-                  <X className="h-3 w-3" />
-                </button>
-              </div>
-            );
-          })}
-        </div>
-
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            void handleAddSemesterButton(semesterDraft);
-          }}
-          className="flex items-center gap-2"
-        >
-          <input
-            type="text"
-            aria-label="New semester button name"
-            value={semesterDraft}
-            onChange={(e) => setSemesterDraft(e.target.value)}
-            maxLength={80}
-            placeholder="Add semester name"
-            className="w-48 rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900 focus:border-[#1f4e79] focus:outline-2 focus:outline-[#1f4e79]/20"
-          />
-          <button
-            type="submit"
-            disabled={savingSemester || !semesterDraft.trim()}
-            className="inline-flex items-center gap-1 rounded-md bg-[#1f4e79] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#163a5c] disabled:opacity-60 whitespace-nowrap shrink-0"
-          >
-            <Plus className="h-3.5 w-3.5" />
-            {savingSemester ? 'Saving…' : 'Add'}
-          </button>
-        </form>
-      </div>
-
-      {/* Sub-navigation + Toolbar */}
-      <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
-        <div className="inline-flex rounded-md border border-slate-200 bg-white p-1">
-          <button
-            type="button"
-            onClick={() => setSubTab('records')}
-            className={`rounded px-3.5 py-1.5 text-sm font-medium transition-colors whitespace-nowrap shrink-0 ${
-              subTab === 'records'
-                ? 'bg-[#1f4e79] text-white'
-                : 'text-slate-600 hover:text-slate-900'
-            }`}
-          >
-            Permission Records
-          </button>
-          <button
-            type="button"
-            onClick={() => setSubTab('sheets')}
-            className={`inline-flex items-center gap-1.5 rounded px-3.5 py-1.5 text-sm font-medium transition-colors whitespace-nowrap shrink-0 ${
-              subTab === 'sheets'
-                ? 'bg-[#1f4e79] text-white'
-                : 'text-slate-600 hover:text-slate-900'
-            }`}
-          >
-            <FileSpreadsheet className="h-3.5 w-3.5" />
-            Google Sheets{unsyncedCount > 0 ? ` (${unsyncedCount} pending)` : ''}
-          </button>
-          <button
-            type="button"
-            onClick={() => setSubTab('outbox')}
-            className={`inline-flex items-center gap-1.5 rounded px-3.5 py-1.5 text-sm font-medium transition-colors whitespace-nowrap shrink-0 ${
-              subTab === 'outbox'
-                ? 'bg-[#1f4e79] text-white'
-                : 'text-slate-600 hover:text-slate-900'
-            }`}
-          >
-            <Mail className="h-3.5 w-3.5" />
-            Email Outbox ({dashboard?.emails.length ?? 0})
-          </button>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={() => setShowQrModal(true)}
-            className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 whitespace-nowrap shrink-0"
-          >
-            <QrCode className="h-3.5 w-3.5 text-[#1f4e79]" />
-            Student Form QR
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              const url = `${window.location.origin}/?view=student`;
-              void navigator.clipboard?.writeText(url).then(() => {
-                setCopiedFormUrl(true);
-                window.setTimeout(() => setCopiedFormUrl(false), 2000);
-              });
-            }}
-            className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 whitespace-nowrap shrink-0"
-          >
-            <Copy className="h-3.5 w-3.5 text-[#1f4e79]" />
-            {copiedFormUrl ? 'Student Link Copied' : 'Copy Student Link'}
-          </button>
-          <button
-            type="button"
-            onClick={() => void runTwoWaySync({ silent: false })}
-            disabled={loadingData || syncingBothWays}
-            title="Sync both ways between this system and Google Sheet/Drive"
-            className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap shrink-0"
-          >
-            <RefreshCw className={`h-3.5 w-3.5 ${loadingData || syncingBothWays ? 'animate-spin' : ''}`} />
-            {syncingBothWays ? 'Syncing…' : 'Sync & Refresh'}
-          </button>
-          <button
-            type="button"
-            onClick={() => setConfirmRunReminders(true)}
-            disabled={runningReminders}
-            className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap shrink-0"
-          >
-            <BellRing className="h-3.5 w-3.5 text-[#1f4e79]" />
-            {runningReminders ? 'Checking…' : 'Run Reminders Now'}
-          </button>
-          <button
-            type="button"
-            onClick={() => void handleExportCsv()}
-            className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 whitespace-nowrap shrink-0"
-          >
-            <Download className="h-3.5 w-3.5" />
-            Export CSV
-          </button>
-        </div>
-      </div>
-
-      {statusMessage && !(subTab === 'sheets' && statusMessage.text === googleAuthNotice) && (
+      {/* Mobile / Tablet Slide-over Drawer */}
+      {mobileNavOpen && (
         <div
-          role="status"
-          className={`mb-4 flex items-start justify-between gap-3 rounded-md border px-4 py-2.5 text-sm ${
-            statusMessage.tone === 'ok'
-              ? 'border-emerald-200 bg-emerald-50 text-emerald-900'
-              : 'border-red-200 bg-red-50 text-red-900'
-          }`}
+          className="fixed inset-0 z-40 flex lg:hidden"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Admin navigation menu"
         >
-          <span>{statusMessage.text}</span>
-          <button
-            type="button"
-            onClick={() => setStatusMessage(null)}
-            aria-label="Dismiss notice"
-            className="shrink-0 rounded p-0.5 opacity-70 transition-opacity hover:opacity-100"
-          >
-            <X className="h-4 w-4" />
-          </button>
+          <div
+            className="fixed inset-0 bg-slate-950/50 backdrop-blur-xs"
+            onClick={() => setMobileNavOpen(false)}
+          />
+          <aside className="relative z-50 w-72 max-w-[85vw] border-r border-slate-200 bg-white shadow-2xl dark:border-slate-800 dark:bg-slate-900">
+            <button
+              type="button"
+              onClick={() => setMobileNavOpen(false)}
+              aria-label="Close menu"
+              className="absolute right-3 top-3 rounded-lg p-1.5 text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800"
+            >
+              <X className="h-4 w-4" />
+            </button>
+            <div className="h-full overflow-y-auto">{sidebarContent}</div>
+          </aside>
         </div>
       )}
 
-      {subTab === 'records' ? (
-        <div className="space-y-3">
-          {dashboard?.sheetSettings?.lastWebhookError && (
-            <div
-              role="alert"
-              className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900"
+      {/* Main Content Area */}
+      <div className="min-w-0 flex-1 px-4 py-5 sm:px-6 lg:px-7">
+        {/* Top Workspace Action Header */}
+        <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-3 min-w-0">
+            <button
+              type="button"
+              onClick={() => setMobileNavOpen(true)}
+              aria-label="Open navigation menu"
+              className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 lg:hidden dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
             >
-              <div className="flex items-start gap-2.5 min-w-0 flex-1">
-                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
-                <div className="min-w-0">
-                  <p className="font-medium text-amber-950">Google Sheet & Drive Sync Issue</p>
-                  <p className="mt-0.5 text-xs text-amber-800 break-words">
-                    {dashboard.sheetSettings.lastWebhookError}
-                  </p>
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => setSubTab('sheets')}
-                className="shrink-0 rounded-md border border-amber-300 bg-white px-3 py-1.5 text-xs font-medium text-amber-900 transition-colors hover:bg-amber-100 whitespace-nowrap"
-              >
-                Open Google Sheets Setup
-              </button>
-            </div>
-          )}
-          <div className="rounded-lg border border-slate-200 bg-white">
-          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 p-4">
-            <div className="relative min-w-[260px] flex-1 sm:max-w-sm">
-              <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
-              <input
-                type="search"
-                value={query}
-                onChange={(e) => setQuery(e.target.value)}
-                placeholder="Search Student ID, email, dept, phone"
-                className="w-full rounded-md border border-slate-300 bg-white py-2 pl-9 pr-3 text-sm text-slate-900 placeholder:text-slate-400 focus:border-[#1f4e79] focus:outline-2 focus:outline-[#1f4e79]/20"
-              />
-            </div>
-
-            <div className="flex flex-wrap items-center gap-1 rounded-md bg-slate-100 p-1">
-              {(
-                [
-                  ['', 'All'],
-                  ['Pending', 'Pending approval'],
-                  ['Approved', 'Approved'],
-                  ['overdue', 'Overdue payment'],
-                ] as const
-              ).map(([value, label]) => (
-                <button
-                  key={label}
-                  type="button"
-                  onClick={() => setFilter(value)}
-                  className={`rounded px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
-                    filter === value
-                      ? 'bg-white text-slate-900 shadow-xs'
-                      : 'text-slate-600 hover:text-slate-900'
-                  }`}
-                >
-                  {label}
-                </button>
-              ))}
+              <Menu className="h-4 w-4" />
+            </button>
+            <div className="min-w-0">
+              <p className="text-xs font-medium text-indigo-600 dark:text-sky-400">
+                Admin Console / {currentTabTitle}
+              </p>
+              <h1 className="truncate text-lg font-bold tracking-tight text-slate-900 sm:text-xl dark:text-white">
+                Exam Permission &amp; Outstanding Dues Management
+              </h1>
             </div>
           </div>
 
-          <div className="overflow-x-auto">
-            <table className="w-full border-collapse text-left text-[13px]">
-              <thead>
-                <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-semibold text-slate-600">
-                  <th className="px-2.5 py-2.5 whitespace-nowrap">Date</th>
-                  <th className="px-2.5 py-2.5 whitespace-nowrap">Semester</th>
-                  <th className="px-2.5 py-2.5 whitespace-nowrap">Student ID</th>
-                  <th className="px-2.5 py-2.5 whitespace-nowrap">Dept.</th>
-                  <th className="px-2.5 py-2.5 whitespace-nowrap">Student</th>
-                  <th className="px-2.5 py-2.5 whitespace-nowrap">Guardian</th>
-                  <th className="px-2.5 py-2.5 whitespace-nowrap">Email</th>
-                  <th className="px-2.5 py-2.5 text-right whitespace-nowrap">Due Amount</th>
-                  <th className="px-2.5 py-2.5 whitespace-nowrap">Due Date</th>
-                  <th className="px-2.5 py-2.5 whitespace-nowrap">Status</th>
-                  <th className="px-2.5 py-2.5 whitespace-nowrap">Payment</th>
-                  <th className="px-2.5 py-2.5 whitespace-nowrap">Last Reminder</th>
-                  <th className="px-2.5 py-2.5 whitespace-nowrap">Application</th>
-                  <th className="px-2.5 py-2.5 whitespace-nowrap">Sheet</th>
-                  <th className="px-2.5 py-2.5 text-right whitespace-nowrap">Action</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-200">
-                {loadingData && !dashboard ? (
-                  Array.from({ length: 4 }).map((_, idx) => (
-                    <tr key={idx} className="h-11">
-                      <td colSpan={15} className="px-3.5 py-2.5">
-                        <div className="h-4 w-full animate-pulse rounded bg-slate-100" />
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setShowQrModal(true)}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 whitespace-nowrap shrink-0 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+            >
+              <QrCode className="h-3.5 w-3.5 text-indigo-600 dark:text-sky-400" />
+              QR Code
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                const url = `${window.location.origin}/?view=student`;
+                void navigator.clipboard?.writeText(url).then(() => {
+                  setCopiedFormUrl(true);
+                  window.setTimeout(() => setCopiedFormUrl(false), 2000);
+                });
+              }}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 whitespace-nowrap shrink-0 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+            >
+              <Copy className="h-3.5 w-3.5 text-indigo-600 dark:text-sky-400" />
+              {copiedFormUrl ? 'Copied' : 'Student Link'}
+            </button>
+            <button
+              type="button"
+              onClick={() => void runTwoWaySync({ silent: false })}
+              disabled={loadingData || syncingBothWays}
+              title="Sync both ways between this system and Google Sheet/Drive"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap shrink-0 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+            >
+              <RefreshCw
+                className={`h-3.5 w-3.5 text-teal-600 dark:text-teal-400 ${
+                  loadingData || syncingBothWays ? 'animate-spin' : ''
+                }`}
+              />
+              {syncingBothWays ? 'Syncing…' : 'Sync & Refresh'}
+            </button>
+            <button
+              type="button"
+              onClick={() => setConfirmRunReminders(true)}
+              disabled={runningReminders}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap shrink-0 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+            >
+              <BellRing className="h-3.5 w-3.5 text-amber-600 dark:text-amber-400" />
+              {runningReminders ? 'Checking…' : 'Run Reminders'}
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleExportCsv()}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-gradient-to-r from-[#1f4e79] to-indigo-700 px-3 py-2 text-xs font-semibold text-white transition-opacity hover:opacity-95 whitespace-nowrap shrink-0"
+            >
+              <Download className="h-3.5 w-3.5" />
+              Export CSV
+            </button>
+          </div>
+        </div>
+
+        {/* Active Semester Name manual setup bar */}
+        <div className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white px-4 py-3 shadow-xs dark:border-slate-800 dark:bg-slate-900">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-xs font-semibold text-slate-800 whitespace-nowrap shrink-0 dark:text-slate-200">
+              Active Student Form Semester:
+            </span>
+            {semesterButtons.map((option) => {
+              const isActive = (dashboard?.semesterName || semesterButtons[0]) === option;
+              return (
+                <div
+                  key={option}
+                  className={`inline-flex items-center overflow-hidden rounded-lg border transition-colors ${
+                    isActive
+                      ? 'border-indigo-600 bg-gradient-to-r from-[#1f4e79] to-indigo-600 text-white'
+                      : 'border-slate-300 bg-white text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200'
+                  }`}
+                >
+                  <button
+                    type="button"
+                    disabled={savingSemester}
+                    onClick={() =>
+                      void saveSemesterSettings(
+                        { semesterName: option },
+                        'Active semester set to "{name}" on Student Form.',
+                      )
+                    }
+                    className={`px-2.5 py-1 text-xs font-medium whitespace-nowrap shrink-0 transition-colors ${
+                      isActive ? 'hover:bg-white/10' : 'hover:bg-slate-50 dark:hover:bg-slate-700'
+                    }`}
+                  >
+                    {option}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={savingSemester || semesterButtons.length <= 1}
+                    onClick={() => void handleRemoveSemesterButton(option)}
+                    aria-label={`Remove ${option}`}
+                    className={`border-l px-1.5 py-1 transition-colors disabled:opacity-30 ${
+                      isActive
+                        ? 'border-white/25 hover:bg-white/10'
+                        : 'border-slate-200 text-slate-400 hover:bg-red-50 hover:text-red-700 dark:border-slate-700 dark:hover:bg-red-950/50 dark:hover:text-red-300'
+                    }`}
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              void handleAddSemesterButton(semesterDraft);
+            }}
+            className="flex items-center gap-2"
+          >
+            <input
+              type="text"
+              aria-label="New semester button name"
+              value={semesterDraft}
+              onChange={(e) => setSemesterDraft(e.target.value)}
+              maxLength={80}
+              placeholder="Add semester name"
+              className="w-44 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900 focus:border-indigo-500 focus:outline-2 focus:outline-indigo-500/20 dark:border-slate-700 dark:bg-slate-800 dark:text-white"
+            />
+            <button
+              type="submit"
+              disabled={savingSemester || !semesterDraft.trim()}
+              className="inline-flex items-center gap-1 rounded-lg bg-[#1f4e79] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#163a5c] disabled:opacity-60 whitespace-nowrap shrink-0"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              {savingSemester ? 'Saving…' : 'Add'}
+            </button>
+          </form>
+        </div>
+
+        {/* Status Toast Banner */}
+        {statusMessage && !(subTab === 'sheets' && statusMessage.text === googleAuthNotice) && (
+          <div
+            role="status"
+            className={`mb-4 flex items-start justify-between gap-3 rounded-xl border px-4 py-2.5 text-sm ${
+              statusMessage.tone === 'ok'
+                ? 'border-emerald-200 bg-emerald-50 text-emerald-900 dark:border-emerald-800/70 dark:bg-emerald-950/50 dark:text-emerald-200'
+                : 'border-red-200 bg-red-50 text-red-900 dark:border-red-800/70 dark:bg-red-950/50 dark:text-red-200'
+            }`}
+          >
+            <span>{statusMessage.text}</span>
+            <button
+              type="button"
+              onClick={() => setStatusMessage(null)}
+              aria-label="Dismiss notice"
+              className="shrink-0 rounded p-0.5 opacity-70 transition-opacity hover:opacity-100"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+        )}
+
+        {/* Sync Alert Banner */}
+        {dashboard?.sheetSettings?.lastWebhookError && subTab !== 'sheets' && (
+          <div
+            role="alert"
+            className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900 dark:border-amber-800/70 dark:bg-amber-950/40 dark:text-amber-200"
+          >
+            <div className="flex min-w-0 flex-1 items-start gap-2.5">
+              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
+              <div className="min-w-0">
+                <p className="font-medium text-amber-950 dark:text-amber-100">
+                  Google Sheet &amp; Drive Sync Issue
+                </p>
+                <p className="mt-0.5 break-words text-xs text-amber-800 dark:text-amber-200/90">
+                  {dashboard.sheetSettings.lastWebhookError}
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => selectTab('sheets')}
+              className="shrink-0 rounded-lg border border-amber-300 bg-white px-3 py-1.5 text-xs font-medium text-amber-900 hover:bg-amber-100 whitespace-nowrap dark:border-amber-700 dark:bg-amber-900/50 dark:text-amber-100"
+            >
+              Open Google Sheets Setup
+            </button>
+          </div>
+        )}
+
+        {/* Active View Content */}
+        {activeScope ? (
+          <AnalyticsDashboard
+            scope={activeScope}
+            onChangeScope={(next) =>
+              selectTab(next === 'overall' ? 'overview' : next === 'semester' ? 'semester' : 'year')
+            }
+            records={allRecords}
+            todayIso={todayIso}
+            isDark={isDark}
+            onOpenStudent={(sid) => setProfileStudentId(sid)}
+            onOpenRecords={() => selectTab('records')}
+          />
+        ) : subTab === 'students' ? (
+          <StudentHistoryDirectory
+            records={allRecords}
+            todayIso={todayIso}
+            onOpenStudent={(sid) => setProfileStudentId(sid)}
+          />
+        ) : subTab === 'records' ? (
+          <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xs dark:border-slate-800 dark:bg-slate-900">
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 p-4 dark:border-slate-800">
+              <div className="flex flex-wrap items-center gap-2.5 flex-1 min-w-[260px]">
+                <div className="relative min-w-[220px] flex-1 sm:max-w-xs">
+                  <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                  <input
+                    type="search"
+                    value={query}
+                    onChange={(e) => setQuery(e.target.value)}
+                    placeholder="Search Student ID, email, dept, phone"
+                    className="w-full rounded-lg border border-slate-300 bg-white py-2 pl-9 pr-3 text-xs text-slate-900 placeholder:text-slate-400 focus:border-indigo-500 focus:outline-2 focus:outline-indigo-500/20 dark:border-slate-700 dark:bg-slate-800 dark:text-white"
+                  />
+                </div>
+                <select
+                  aria-label="Filter records by term"
+                  value={recordTermFilter}
+                  onChange={(e) => setRecordTermFilter(e.target.value as 'All' | AcademicTerm)}
+                  className="rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs font-medium text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+                >
+                  <option value="All">All Terms</option>
+                  <option value="Spring">Spring</option>
+                  <option value="Summer">Summer</option>
+                  <option value="Fall">Fall</option>
+                </select>
+                <select
+                  aria-label="Filter records by academic year"
+                  value={recordYearFilter}
+                  onChange={(e) => setRecordYearFilter(e.target.value)}
+                  className="rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs font-medium text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+                >
+                  <option value="All">All Years</option>
+                  {availableYears.map((y) => (
+                    <option key={y} value={y}>
+                      {y}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1 rounded-lg bg-slate-100 p-1 dark:bg-slate-800">
+                {(
+                  [
+                    ['', 'All'],
+                    ['Pending', 'Pending'],
+                    ['Approved', 'Approved'],
+                    ['Paid', 'Paid'],
+                    ['overdue', 'Overdue'],
+                  ] as const
+                ).map(([value, label]) => (
+                  <button
+                    key={label}
+                    type="button"
+                    onClick={() => setFilter(value)}
+                    className={`rounded-md px-2.5 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                      filter === value
+                        ? 'bg-white text-indigo-700 shadow-xs dark:bg-slate-900 dark:text-sky-300'
+                        : 'text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="overflow-x-auto">
+              <table className="w-full border-collapse text-left text-[13px]">
+                <thead>
+                  <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-semibold text-slate-600 dark:border-slate-800 dark:bg-slate-800/60 dark:text-slate-300">
+                    <th className="px-2.5 py-2.5 whitespace-nowrap">Date</th>
+                    <th className="px-2.5 py-2.5 whitespace-nowrap">Semester</th>
+                    <th className="px-2.5 py-2.5 whitespace-nowrap">Student ID</th>
+                    <th className="px-2.5 py-2.5 whitespace-nowrap">Dept.</th>
+                    <th className="px-2.5 py-2.5 whitespace-nowrap">Student</th>
+                    <th className="px-2.5 py-2.5 whitespace-nowrap">Guardian</th>
+                    <th className="px-2.5 py-2.5 whitespace-nowrap">Email</th>
+                    <th className="px-2.5 py-2.5 text-right whitespace-nowrap">Due Amount</th>
+                    <th className="px-2.5 py-2.5 whitespace-nowrap">Due Date</th>
+                    <th className="px-2.5 py-2.5 whitespace-nowrap">Status</th>
+                    <th className="px-2.5 py-2.5 whitespace-nowrap">Payment</th>
+                    <th className="px-2.5 py-2.5 whitespace-nowrap">Last Reminder</th>
+                    <th className="px-2.5 py-2.5 whitespace-nowrap">Application</th>
+                    <th className="px-2.5 py-2.5 whitespace-nowrap">Sheet</th>
+                    <th className="px-2.5 py-2.5 text-right whitespace-nowrap">Action</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+                  {loadingData && !dashboard ? (
+                    Array.from({ length: 4 }).map((_, idx) => (
+                      <tr key={idx} className="h-11">
+                        <td colSpan={15} className="px-3.5 py-2.5">
+                          <div className="h-4 w-full animate-pulse rounded bg-slate-100 dark:bg-slate-800" />
+                        </td>
+                      </tr>
+                    ))
+                  ) : visibleRecords.length === 0 ? (
+                    <tr>
+                      <td colSpan={15} className="px-6 py-12 text-center">
+                        <p className="text-sm font-medium text-slate-700 dark:text-slate-300">
+                          {allRecords.length === 0
+                            ? 'No student permission requests have been submitted yet.'
+                            : 'No records match the current search or filter.'}
+                        </p>
+                        {allRecords.length === 0 && (
+                          <button
+                            type="button"
+                            onClick={onOpenStudentForm}
+                            className="mt-3 rounded-lg bg-indigo-600 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-700"
+                          >
+                            Submit Test Student Request
+                          </button>
+                        )}
                       </td>
                     </tr>
-                  ))
-                ) : visibleRecords.length === 0 ? (
-                  <tr>
-                    <td colSpan={15} className="px-6 py-12 text-center">
-                      <p className="text-sm font-medium text-slate-700">
-                        {allRecords.length === 0
-                          ? 'No student permission requests have been submitted yet.'
-                          : 'No records match the current search or filter.'}
-                      </p>
-                      {allRecords.length === 0 && (
-                        <button
-                          type="button"
-                          onClick={onOpenStudentForm}
-                          className="mt-3 rounded-md bg-[#1f4e79] px-4 py-2 text-xs font-semibold text-white hover:bg-[#163a5c]"
-                        >
-                          Submit Test Student Request
-                        </button>
-                      )}
-                    </td>
-                  </tr>
-                ) : (
-                  visibleRecords.map((r) => {
-                    const isOverdue =
-                      r.pay !== 'Paid' &&
-                      /^\d{4}-\d{2}-\d{2}$/.test(r.dueDate) &&
-                      Boolean(todayIso) &&
-                      r.dueDate < todayIso;
-                    const busy = busyRecordId === r.id;
+                  ) : (
+                    visibleRecords.map((r) => {
+                      const isOverdue = isRecordOverdue(r, todayIso);
+                      const busy = busyRecordId === r.id;
 
-                    return (
-                      <tr
-                        key={r.id}
-                        className={
-                          isOverdue
-                            ? 'bg-red-50/70 hover:bg-red-50'
-                            : 'hover:bg-slate-50/80'
-                        }
-                      >
-                        <td className="px-2.5 py-2.5 text-slate-700 font-mono-tabular whitespace-nowrap">
-                          {r.pdate}
-                        </td>
-                        <td className="px-2.5 py-2.5 text-xs text-slate-700 whitespace-nowrap">
-                          <div className="inline-flex items-center gap-1">
-                            <span>{r.semesterName || '—'}</span>
-                            <button
-                              type="button"
-                              aria-label={`Edit semester for ${r.studentId}`}
-                              onClick={() => {
-                                setEditingSemesterRecord(r);
-                                setRecordSemesterDraft(
-                                  r.semesterName ||
-                                    dashboard?.semesterName ||
-                                    'Fall 2026 [Final Exam]',
-                                );
-                              }}
-                              className="rounded p-0.5 text-slate-400 hover:bg-slate-100 hover:text-[#1f4e79]"
-                            >
-                              <Pencil className="h-3 w-3" />
-                            </button>
-                          </div>
-                        </td>
-                        <td className="px-2.5 py-2.5 font-semibold text-slate-900 font-mono-tabular whitespace-nowrap">
-                          {r.studentId}
-                        </td>
-                        <td className="px-2.5 py-2.5 text-slate-700 whitespace-nowrap">
-                          {r.dept}
-                        </td>
-                        <td className="px-2.5 py-2.5 text-slate-700 font-mono-tabular whitespace-nowrap">
-                          {r.phone}
-                        </td>
-                        <td className="px-2.5 py-2.5 text-slate-700 font-mono-tabular whitespace-nowrap">
-                          {r.guardian}
-                        </td>
-                        <td className="px-2.5 py-2.5 text-slate-700 whitespace-nowrap">
-                          {r.email}
-                        </td>
-                        <td className="px-2.5 py-2.5 text-right font-medium text-slate-900 font-mono-tabular whitespace-nowrap">
-                          <div className="inline-flex items-center justify-end gap-1">
-                            <span>{formatDueAmount(r.due)} BDT</span>
-                            <button
-                              type="button"
-                              aria-label={`Edit due amount for ${r.studentId}`}
-                              title="Edit Due Amount"
-                              onClick={() => {
-                                setEditingDueRecord(r);
-                                setRecordDueDraft(String(r.due ?? '').replace(/,/g, '').trim());
-                              }}
-                              className="rounded p-0.5 text-slate-400 hover:bg-slate-100 hover:text-[#1f4e79]"
-                            >
-                              <Pencil className="h-3 w-3" />
-                            </button>
-                          </div>
-                        </td>
-                        <td className="px-2.5 py-2.5 font-mono-tabular whitespace-nowrap">
-                          <span className={isOverdue ? 'font-semibold text-red-700' : 'text-slate-700'}>
-                            {r.dueDate}
-                          </span>
-                        </td>
-                        <td className="px-2.5 py-2.5 whitespace-nowrap">
-                          <div
-                            className={`text-xs font-semibold ${
-                              r.status === 'Approved' ? 'text-emerald-700' : 'text-amber-700'
-                            }`}
-                          >
-                            {r.status}
-                          </div>
-                          {r.approved && (
-                            <div className="text-[11px] text-slate-500 font-mono-tabular">
-                              {r.approved}
-                            </div>
-                          )}
-                        </td>
-                        <td className="px-2.5 py-2.5 whitespace-nowrap">
-                          <span
-                            className={`text-xs font-semibold ${
-                              r.pay === 'Paid' ? 'text-emerald-700' : 'text-red-700'
-                            }`}
-                          >
-                            {r.pay}
-                          </span>
-                          {isOverdue && (
-                            <span className="ml-1 text-xs font-medium text-red-700">
-                              · Overdue
-                            </span>
-                          )}
-                        </td>
-                        <td className="px-2.5 py-2.5 text-xs text-slate-600 font-mono-tabular whitespace-nowrap">
-                          {r.remind || '—'}
-                        </td>
-                        <td className="px-2.5 py-2.5 text-xs whitespace-nowrap">
-                          <div className="inline-flex items-center gap-1">
-                            {r.applicationFileUrl &&
-                              /^https:\/\/drive\.google\.com\//i.test(r.applicationFileUrl) && (
-                                <a
-                                  href={r.applicationFileUrl}
-                                  target="_blank"
-                                  rel="noopener noreferrer"
-                                  title={r.applicationFileName || 'Open PDF in Google Drive'}
-                                  className="inline-flex items-center gap-1 rounded border border-emerald-300 bg-emerald-50 px-2 py-1 text-xs font-medium text-emerald-800 hover:bg-emerald-100"
-                                >
-                                  <ExternalLink className="h-3 w-3" />
-                                  Drive
-                                </a>
-                              )}
-                            {r.applicationFileId && (
+                      return (
+                        <tr
+                          key={r.id}
+                          className={
+                            isOverdue
+                              ? 'bg-rose-50/70 hover:bg-rose-50 dark:bg-rose-950/25 dark:hover:bg-rose-950/40'
+                              : 'hover:bg-indigo-50/40 dark:hover:bg-slate-800/40'
+                          }
+                        >
+                          <td className="px-2.5 py-2.5 text-slate-700 font-mono-tabular whitespace-nowrap dark:text-slate-300">
+                            {r.pdate}
+                          </td>
+                          <td className="px-2.5 py-2.5 text-xs text-slate-700 whitespace-nowrap dark:text-slate-300">
+                            <div className="inline-flex items-center gap-1">
+                              <span>{r.semesterName || '—'}</span>
                               <button
                                 type="button"
-                                onClick={() => void handleDownloadPdf(r)}
-                                title={r.applicationFileName || 'Download PDF'}
-                                className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2 py-1 text-xs font-medium text-[#1f4e79] hover:bg-slate-50"
-                              >
-                                <FileText className="h-3 w-3" />
-                                PDF
-                              </button>
-                            )}
-                            {r.applicationFileId && !r.applicationFileUrl && (
-                              <span
-                                title="Re-deploy Apps Script v3 in Google Sheets tab to upload this PDF to Google Drive and create the column O link."
-                                className="rounded bg-amber-50 px-1.5 py-0.5 text-[10px] font-medium text-amber-800 border border-amber-200"
-                              >
-                                No Drive link
-                              </span>
-                            )}
-                            {!r.applicationFileUrl && !r.applicationFileId && (
-                              <span className="text-slate-400">
-                                {r.applicationFileName ? r.applicationFileName : '—'}
-                              </span>
-                            )}
-                          </div>
-                        </td>
-                        <td className="px-2.5 py-2.5 text-xs whitespace-nowrap">
-                          <span
-                            className={
-                              r.sheetSynced ? 'text-emerald-700 font-medium' : 'text-amber-700'
-                            }
-                          >
-                            {r.sheetSynced ? 'Synced' : 'Pending sync'}
-                          </span>
-                        </td>
-                        <td className="px-2.5 py-2.5 text-right whitespace-nowrap">
-                          <div className="inline-flex items-center gap-1">
-                            {r.status === 'Approved' ? (
-                              <button
-                                type="button"
-                                disabled={busy}
-                                onClick={() => void executeAction(r.id, 'unapprove')}
-                                className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
-                              >
-                                <Undo2 className="h-3 w-3" />
-                                Undo
-                              </button>
-                            ) : (
-                              <button
-                                type="button"
-                                disabled={busy}
+                                aria-label={`Edit semester for ${r.studentId}`}
                                 onClick={() => {
-                                  setPendingApproveRecord(r);
-                                  setApproveTargetEmail(r.email);
-                                  setTemplateNotice(null);
-                                  setApproveEmailBody(
-                                    buildStudentPaymentEmailBody({
-                                      studentId: r.studentId,
-                                      due: r.due,
-                                      dueDate: r.dueDate,
-                                      template: dashboard?.emailTemplate,
-                                    }),
+                                  setEditingSemesterRecord(r);
+                                  setRecordSemesterDraft(
+                                    r.semesterName ||
+                                      dashboard?.semesterName ||
+                                      'Fall 2026 [Final Exam]',
                                   );
                                 }}
-                                className="inline-flex items-center gap-1 rounded bg-[#1f4e79] px-2.5 py-1 text-xs font-medium text-white hover:bg-[#163a5c] disabled:opacity-50"
+                                className="rounded p-0.5 text-slate-400 hover:bg-slate-100 hover:text-indigo-600 dark:hover:bg-slate-700"
                               >
-                                <Check className="h-3 w-3" />
-                                Approve
+                                <Pencil className="h-3 w-3" />
                               </button>
-                            )}
-
-                            {r.pay === 'Paid' ? (
+                            </div>
+                          </td>
+                          <td className="px-2.5 py-2.5 font-mono-tabular whitespace-nowrap">
+                            <button
+                              type="button"
+                              onClick={() => setProfileStudentId(r.studentId)}
+                              title={`View complete due history for ${r.studentId}`}
+                              className="font-bold text-blue-700 underline-offset-2 hover:text-indigo-700 hover:underline dark:text-sky-400 dark:hover:text-sky-300"
+                            >
+                              {r.studentId}
+                            </button>
+                          </td>
+                          <td className="px-2.5 py-2.5 text-slate-700 whitespace-nowrap dark:text-slate-300">
+                            {r.dept}
+                          </td>
+                          <td className="px-2.5 py-2.5 text-slate-700 font-mono-tabular whitespace-nowrap dark:text-slate-300">
+                            {r.phone}
+                          </td>
+                          <td className="px-2.5 py-2.5 text-slate-700 font-mono-tabular whitespace-nowrap dark:text-slate-300">
+                            {r.guardian}
+                          </td>
+                          <td className="px-2.5 py-2.5 text-slate-700 whitespace-nowrap dark:text-slate-300">
+                            {r.email}
+                          </td>
+                          <td className="px-2.5 py-2.5 text-right font-semibold text-slate-900 font-mono-tabular whitespace-nowrap dark:text-white">
+                            <div className="inline-flex items-center justify-end gap-1">
+                              <span>{formatDueAmount(r.due)} BDT</span>
                               <button
                                 type="button"
-                                disabled={busy}
-                                onClick={() => void executeAction(r.id, 'due')}
-                                className="rounded border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                                aria-label={`Edit due amount for ${r.studentId}`}
+                                title="Edit Due Amount"
+                                onClick={() => {
+                                  setEditingDueRecord(r);
+                                  setRecordDueDraft(String(r.due ?? '').replace(/,/g, '').trim());
+                                }}
+                                className="rounded p-0.5 text-slate-400 hover:bg-slate-100 hover:text-indigo-600 dark:hover:bg-slate-700"
                               >
-                                Mark Due
+                                <Pencil className="h-3 w-3" />
                               </button>
-                            ) : (
-                              <>
+                            </div>
+                          </td>
+                          <td className="px-2.5 py-2.5 font-mono-tabular whitespace-nowrap">
+                            <span
+                              className={
+                                isOverdue
+                                  ? 'font-semibold text-rose-700 dark:text-rose-400'
+                                  : 'text-slate-700 dark:text-slate-300'
+                              }
+                            >
+                              {r.dueDate}
+                            </span>
+                          </td>
+                          <td className="px-2.5 py-2.5 whitespace-nowrap">
+                            <span
+                              className={`inline-block rounded-md px-2 py-0.5 text-[11px] font-semibold ${
+                                r.status === 'Approved'
+                                  ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300'
+                                  : 'bg-amber-50 text-amber-700 dark:bg-amber-950/60 dark:text-amber-300'
+                              }`}
+                            >
+                              {r.status}
+                            </span>
+                            {r.approved && (
+                              <div className="mt-0.5 text-[10px] text-slate-500 font-mono-tabular dark:text-slate-400">
+                                {r.approved}
+                              </div>
+                            )}
+                          </td>
+                          <td className="px-2.5 py-2.5 whitespace-nowrap">
+                            <span
+                              className={`inline-block rounded-md px-2 py-0.5 text-[11px] font-semibold ${
+                                r.pay === 'Paid'
+                                  ? 'bg-teal-50 text-teal-700 dark:bg-teal-950/60 dark:text-teal-300'
+                                  : isOverdue
+                                    ? 'bg-rose-100 text-rose-700 dark:bg-rose-950/70 dark:text-rose-300'
+                                    : 'bg-red-50 text-red-700 dark:bg-red-950/60 dark:text-red-300'
+                              }`}
+                            >
+                              {r.pay === 'Paid' ? 'Paid' : isOverdue ? 'Overdue' : 'Due'}
+                            </span>
+                          </td>
+                          <td className="px-2.5 py-2.5 text-xs text-slate-600 font-mono-tabular whitespace-nowrap dark:text-slate-400">
+                            {r.remind || '—'}
+                          </td>
+                          <td className="px-2.5 py-2.5 text-xs whitespace-nowrap">
+                            <div className="inline-flex items-center gap-1">
+                              {r.applicationFileUrl &&
+                                /^https:\/\/drive\.google\.com\//i.test(r.applicationFileUrl) && (
+                                  <a
+                                    href={r.applicationFileUrl}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    title={r.applicationFileName || 'Open PDF in Google Drive'}
+                                    className="inline-flex items-center gap-1 rounded-md border border-emerald-300 bg-emerald-50 px-2 py-1 text-xs font-medium text-emerald-800 hover:bg-emerald-100 dark:border-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-300"
+                                  >
+                                    <ExternalLink className="h-3 w-3" />
+                                    Drive
+                                  </a>
+                                )}
+                              {r.applicationFileId && (
+                                <button
+                                  type="button"
+                                  onClick={() => void handleDownloadPdf(r)}
+                                  title={r.applicationFileName || 'Download PDF'}
+                                  className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2 py-1 text-xs font-medium text-[#1f4e79] hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-sky-300"
+                                >
+                                  <FileText className="h-3 w-3" />
+                                  PDF
+                                </button>
+                              )}
+                              {r.applicationFileId && !r.applicationFileUrl && (
+                                <span
+                                  title="Re-deploy Apps Script v3 in Google Sheets tab to upload this PDF to Google Drive and create the column O link."
+                                  className="rounded bg-amber-50 px-1.5 py-0.5 text-[10px] font-medium text-amber-800 border border-amber-200 dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-300"
+                                >
+                                  No Drive link
+                                </span>
+                              )}
+                              {!r.applicationFileUrl && !r.applicationFileId && (
+                                <span className="text-slate-400">
+                                  {r.applicationFileName ? r.applicationFileName : '—'}
+                                </span>
+                              )}
+                            </div>
+                          </td>
+                          <td className="px-2.5 py-2.5 text-xs whitespace-nowrap">
+                            <span
+                              className={
+                                r.sheetSynced
+                                  ? 'font-medium text-emerald-700 dark:text-emerald-400'
+                                  : 'font-medium text-amber-700 dark:text-amber-400'
+                              }
+                            >
+                              {r.sheetSynced ? 'Synced' : 'Pending sync'}
+                            </span>
+                          </td>
+                          <td className="px-2.5 py-2.5 text-right whitespace-nowrap">
+                            <div className="inline-flex items-center gap-1">
+                              {r.status === 'Approved' ? (
                                 <button
                                   type="button"
                                   disabled={busy}
-                                  onClick={() => void executeAction(r.id, 'paid')}
-                                  className="rounded border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                                  onClick={() => void executeAction(r.id, 'unapprove')}
+                                  className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
                                 >
-                                  Mark Paid
+                                  <Undo2 className="h-3 w-3" />
+                                  Undo
                                 </button>
+                              ) : (
                                 <button
                                   type="button"
                                   disabled={busy}
                                   onClick={() => {
-                                    setFollowupRecord(r);
-                                    setFollowupTargetEmail(r.email);
-                                    setCopiedSmsText(false);
+                                    setPendingApproveRecord(r);
+                                    setApproveTargetEmail(r.email);
                                     setTemplateNotice(null);
-                                    setFollowupMessage(
+                                    setApproveEmailBody(
                                       buildStudentPaymentEmailBody({
                                         studentId: r.studentId,
                                         due: r.due,
@@ -1623,140 +1805,195 @@ export function AdminConsoleView({
                                       }),
                                     );
                                   }}
-                                  className="inline-flex items-center gap-1 rounded border border-red-300 bg-white px-2.5 py-1 text-xs font-medium text-red-700 hover:bg-red-50 disabled:opacity-50"
+                                  className="inline-flex items-center gap-1 rounded-md bg-gradient-to-r from-[#1f4e79] to-indigo-600 px-2.5 py-1 text-xs font-medium text-white hover:opacity-95 disabled:opacity-50"
                                 >
-                                  <MessageSquare className="h-3 w-3" />
-                                  Follow-up
+                                  <Check className="h-3 w-3" />
+                                  Approve
                                 </button>
-                              </>
-                            )}
-                          </div>
-                        </td>
-                      </tr>
-                    );
-                  })
-                )}
-              </tbody>
-            </table>
+                              )}
+
+                              {r.pay === 'Paid' ? (
+                                <button
+                                  type="button"
+                                  disabled={busy}
+                                  onClick={() => void executeAction(r.id, 'due')}
+                                  className="rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+                                >
+                                  Mark Due
+                                </button>
+                              ) : (
+                                <>
+                                  <button
+                                    type="button"
+                                    disabled={busy}
+                                    onClick={() => void executeAction(r.id, 'paid')}
+                                    className="rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+                                  >
+                                    Mark Paid
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={busy}
+                                    onClick={() => openFollowupModal(r)}
+                                    className="inline-flex items-center gap-1 rounded-md border border-rose-300 bg-white px-2.5 py-1 text-xs font-medium text-rose-700 hover:bg-rose-50 disabled:opacity-50 dark:border-rose-800 dark:bg-rose-950/40 dark:text-rose-300 dark:hover:bg-rose-950/70"
+                                  >
+                                    <MessageSquare className="h-3 w-3" />
+                                    Follow-up
+                                  </button>
+                                </>
+                              )}
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
+            </div>
           </div>
+        ) : subTab === 'sheets' && dashboard?.sheetSettings ? (
+          <div className="rounded-2xl bg-slate-50 p-1 text-slate-900 dark:bg-slate-100">
+            <GoogleSheetsPanel
+              adminToken={token}
+              sheetSettings={dashboard.sheetSettings}
+              semesterName={dashboard.semesterName}
+              semesterOptions={dashboard.semesterOptions}
+              totalRecords={allRecords.length}
+              unsyncedCount={unsyncedCount}
+              googleUser={googleUser}
+              googleToken={googleToken}
+              isCheckingGoogleAuth={isCheckingGoogleAuth}
+              isSigningInGoogle={isSigningInGoogle}
+              googleAuthNotice={googleAuthNotice}
+              onGoogleSignIn={handleGoogleSignIn}
+              onGoogleSignOut={handleGoogleSignOut}
+              onGoogleTokenExpired={handleGoogleTokenExpired}
+              onAdminUnauthorized={onUnauthorized}
+              onRefreshDashboard={fetchRecords}
+            />
           </div>
-        </div>
-      ) : subTab === 'sheets' && dashboard?.sheetSettings ? (
-        <GoogleSheetsPanel
-          adminToken={token}
-          sheetSettings={dashboard.sheetSettings}
-          semesterName={dashboard.semesterName}
-          semesterOptions={dashboard.semesterOptions}
-          totalRecords={allRecords.length}
-          unsyncedCount={unsyncedCount}
-          googleUser={googleUser}
-          googleToken={googleToken}
-          isCheckingGoogleAuth={isCheckingGoogleAuth}
-          isSigningInGoogle={isSigningInGoogle}
-          googleAuthNotice={googleAuthNotice}
-          onGoogleSignIn={handleGoogleSignIn}
-          onGoogleSignOut={handleGoogleSignOut}
-          onGoogleTokenExpired={handleGoogleTokenExpired}
-          onAdminUnauthorized={onUnauthorized}
-          onRefreshDashboard={() => fetchRecords(query)}
-        />
-      ) : (
-        <div className="rounded-lg border border-slate-200 bg-white">
-          <div className="border-b border-slate-200 px-5 py-4">
-            <h2 className="text-base font-bold text-slate-900">Dispatched Email Log</h2>
-            <p className="mt-1 text-xs text-slate-600">
-              Every approval confirmation, overdue reminder, and daily office summary generated
-              by the portal is recorded here for verification.
-            </p>
-          </div>
-          {dashboard?.emails.length ? (
-            <ul className="divide-y divide-slate-200">
-              {dashboard.emails.map((mail) => (
-                <li key={mail.id} className="p-5">
-                  <div className="flex flex-wrap items-baseline justify-between gap-2">
-                    <div className="flex flex-wrap items-center gap-2 text-xs">
-                      <span
-                        className={`font-semibold ${
-                          mail.kind === 'approval'
-                            ? 'text-emerald-700'
-                            : mail.kind === 'reminder' || mail.kind === 'followup'
-                              ? 'text-red-700'
-                              : 'text-[#1f4e79]'
-                        }`}
-                      >
-                        {mail.kind === 'approval'
-                          ? 'Approval Email'
-                          : mail.kind === 'reminder'
-                            ? 'Overdue Reminder'
-                            : mail.kind === 'followup'
-                              ? 'SMS Follow-up via Email'
-                              : 'Admin Summary'}
-                      </span>
-                      <span aria-hidden="true" className="text-slate-400">
-                        ·
-                      </span>
-                      <span className="text-slate-700">To: {mail.to}</span>
-                      {mail.phone && (
-                        <>
-                          <span aria-hidden="true" className="text-slate-400">
-                            ·
+        ) : (
+          <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xs dark:border-slate-800 dark:bg-slate-900">
+            <div className="border-b border-slate-200 px-5 py-4 dark:border-slate-800">
+              <h2 className="text-base font-bold text-slate-900 dark:text-white">
+                Dispatched Email Log
+              </h2>
+              <p className="mt-1 text-xs text-slate-600 dark:text-slate-400">
+                Every approval confirmation, overdue reminder, and daily office summary generated by
+                the portal is recorded here for verification.
+              </p>
+            </div>
+            {allEmails.length ? (
+              <ul className="divide-y divide-slate-200 dark:divide-slate-800">
+                {allEmails.map((mail) => (
+                  <li key={mail.id} className="p-5">
+                    <div className="flex flex-wrap items-baseline justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-2 text-xs">
+                        <span
+                          className={`rounded-md px-2 py-0.5 text-[11px] font-semibold ${
+                            mail.kind === 'approval'
+                              ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300'
+                              : mail.kind === 'reminder' || mail.kind === 'followup'
+                                ? 'bg-rose-50 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300'
+                                : 'bg-indigo-50 text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300'
+                          }`}
+                        >
+                          {mail.kind === 'approval'
+                            ? 'Approval Email'
+                            : mail.kind === 'reminder'
+                              ? 'Overdue Reminder'
+                              : mail.kind === 'followup'
+                                ? 'Follow-up Email'
+                                : 'Admin Summary'}
+                        </span>
+                        <span className="text-slate-700 dark:text-slate-300">To: {mail.to}</span>
+                        {mail.studentId && (
+                          <button
+                            type="button"
+                            onClick={() => setProfileStudentId(mail.studentId!)}
+                            className="font-mono-tabular font-semibold text-blue-700 hover:underline dark:text-sky-400"
+                          >
+                            {mail.studentId}
+                          </button>
+                        )}
+                        {mail.phone && (
+                          <span className="text-slate-600 font-mono-tabular dark:text-slate-400">
+                            · {mail.phone}
                           </span>
-                          <span className="text-slate-600 font-mono-tabular">
-                            Phone: {mail.phone}
-                          </span>
-                        </>
-                      )}
-                      <span aria-hidden="true" className="text-slate-400">
-                        ·
-                      </span>
-                      <span
-                        className={
-                          mail.deliveryStatus === 'sent' ? 'text-emerald-700' : 'text-slate-500'
-                        }
-                      >
-                        {mail.deliveryStatus === 'sent' ? 'Sent via Gmail' : 'Logged in Outbox'}
+                        )}
+                        <span
+                          className={
+                            mail.deliveryStatus === 'sent'
+                              ? 'font-medium text-emerald-700 dark:text-emerald-400'
+                              : 'text-slate-500 dark:text-slate-400'
+                          }
+                        >
+                          · {mail.deliveryStatus === 'sent' ? 'Sent via Gmail' : 'Logged in Outbox'}
+                        </span>
+                      </div>
+                      <span className="text-xs text-slate-500 font-mono-tabular dark:text-slate-400">
+                        {mail.sentAt}
                       </span>
                     </div>
-                    <span className="text-xs text-slate-500 font-mono-tabular">
-                      {mail.sentAt}
-                    </span>
-                  </div>
-                  <p className="mt-1.5 text-sm font-semibold text-slate-900">{mail.subject}</p>
-                  <pre className="mt-2 whitespace-pre-wrap rounded border border-slate-200 bg-slate-50 p-3 text-xs leading-relaxed text-slate-700 font-sans">
-                    {mail.body}
-                  </pre>
-                </li>
-              ))}
-            </ul>
-          ) : (
-            <div className="px-6 py-12 text-center text-sm text-slate-600">
-              No emails dispatched yet. Approving a student or running overdue reminders will
-              record emails here.
-            </div>
-          )}
-        </div>
+                    <p className="mt-1.5 text-sm font-semibold text-slate-900 dark:text-white">
+                      {mail.subject}
+                    </p>
+                    <pre className="mt-2 whitespace-pre-wrap rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs leading-relaxed text-slate-700 font-sans dark:border-slate-700 dark:bg-slate-800/70 dark:text-slate-300">
+                      {mail.body}
+                    </pre>
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <div className="px-6 py-12 text-center text-sm text-slate-600 dark:text-slate-400">
+                No emails dispatched yet. Approving a student or running overdue reminders will
+                record emails here.
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+
+      {/* Student Due History Profile Modal */}
+      {profileStudentId && (
+        <StudentProfileModal
+          studentId={profileStudentId}
+          allRecords={allRecords}
+          allEmails={allEmails}
+          todayIso={todayIso}
+          isDark={isDark}
+          onClose={() => setProfileStudentId(null)}
+          onFollowup={(r) => openFollowupModal(r)}
+          onEditDue={(r) => {
+            setEditingDueRecord(r);
+            setRecordDueDraft(String(r.due ?? '').replace(/,/g, '').trim());
+          }}
+          onDownloadPdf={(r) => void handleDownloadPdf(r)}
+          onMarkPaidToggle={(r) => void executeAction(r.id, r.pay === 'Paid' ? 'due' : 'paid')}
+        />
       )}
 
-      {/* Confirmation dialog for physical approval with two options */}
+      {/* Confirmation dialog for approval with two options */}
       {pendingApproveRecord && (
         <div
           role="dialog"
           aria-modal="true"
           aria-labelledby="approve-dialog-title"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4"
+          className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-950/55 p-4 backdrop-blur-xs"
         >
-          <div className="w-full max-w-xl rounded-lg border border-slate-200 bg-white p-6 shadow-lg">
-            <h2 id="approve-dialog-title" className="text-lg font-bold text-slate-900">
+          <div className="w-full max-w-xl rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl dark:border-slate-700 dark:bg-slate-900">
+            <h2 id="approve-dialog-title" className="text-lg font-bold text-slate-900 dark:text-white">
               Approve Student Permission
             </h2>
-            <p className="mt-1 text-xs text-slate-500">
+            <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
               Student:{' '}
-              <span className="font-mono-tabular font-semibold text-slate-800">
+              <span className="font-mono-tabular font-semibold text-slate-800 dark:text-slate-200">
                 {pendingApproveRecord.studentId}
               </span>{' '}
               · Due:{' '}
-              <span className="font-mono-tabular font-semibold text-slate-800">
-                {pendingApproveRecord.due} BDT
+              <span className="font-mono-tabular font-semibold text-slate-800 dark:text-slate-200">
+                {formatDueAmount(pendingApproveRecord.due)} BDT
               </span>{' '}
               ({pendingApproveRecord.dueDate})
             </p>
@@ -1765,7 +2002,7 @@ export function AdminConsoleView({
               <div>
                 <label
                   htmlFor="approve-email"
-                  className="block text-xs font-semibold text-slate-800"
+                  className="block text-xs font-semibold text-slate-800 dark:text-slate-200"
                 >
                   Recipient Email (for &ldquo;Approve &amp; Send Email&rdquo;)
                 </label>
@@ -1774,7 +2011,7 @@ export function AdminConsoleView({
                   type="email"
                   value={approveTargetEmail}
                   onChange={(e) => setApproveTargetEmail(e.target.value)}
-                  className="mt-1 block w-full rounded-md border border-slate-300 px-3 py-2 text-sm text-slate-900 focus:border-[#1f4e79] focus:outline-2 focus:outline-[#1f4e79]/20"
+                  className="mt-1 block w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-indigo-500 focus:outline-2 focus:outline-indigo-500/20 dark:border-slate-700 dark:bg-slate-800 dark:text-white"
                 />
               </div>
 
@@ -1782,37 +2019,37 @@ export function AdminConsoleView({
                 <div className="flex items-center justify-between">
                   <label
                     htmlFor="approve-msg"
-                    className="block text-xs font-semibold text-slate-800"
+                    className="block text-xs font-semibold text-slate-800 dark:text-slate-200"
                   >
                     Approval Email Message
                   </label>
-                  <span className="text-[11px] text-slate-500 font-mono-tabular">
+                  <span className="text-[11px] text-slate-500 font-mono-tabular dark:text-slate-400">
                     {approveEmailBody.length} chars
                   </span>
                 </div>
                 <textarea
                   id="approve-msg"
-                  rows={13}
+                  rows={12}
                   value={approveEmailBody}
                   onChange={(e) => {
                     setApproveEmailBody(e.target.value);
                     if (templateNotice) setTemplateNotice(null);
                   }}
-                  className="mt-1 block w-full rounded-md border border-slate-300 px-3.5 py-2.5 text-sm leading-relaxed text-slate-900 focus:border-[#1f4e79] focus:outline-2 focus:outline-[#1f4e79]/20"
+                  className="mt-1 block w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-sm leading-relaxed text-slate-900 focus:border-indigo-500 focus:outline-2 focus:outline-indigo-500/20 dark:border-slate-700 dark:bg-slate-800 dark:text-white"
                 />
                 <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
-                  <p className="text-[11px] text-slate-500">
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
                     Edit text above and save to reuse for future students (ID, Due Amount, Payment
                     Type &amp; Date stay automatic).
                   </p>
-                  <div className="flex items-center gap-1.5 shrink-0">
+                  <div className="flex shrink-0 items-center gap-1.5">
                     <button
                       type="button"
                       disabled={savingTemplate || !approveEmailBody.trim()}
                       onClick={() =>
                         void handleSaveEmailTemplate(approveEmailBody, pendingApproveRecord, 'save')
                       }
-                      className="rounded border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-medium text-[#1f4e79] hover:bg-slate-50 disabled:opacity-50"
+                      className="rounded-md border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-medium text-[#1f4e79] hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-sky-300"
                     >
                       {savingTemplate ? 'Saving…' : 'Save Template'}
                     </button>
@@ -1823,7 +2060,7 @@ export function AdminConsoleView({
                         onClick={() =>
                           void handleSaveEmailTemplate('', pendingApproveRecord, 'reset')
                         }
-                        className="rounded border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-600 hover:bg-slate-50 disabled:opacity-50"
+                        className="rounded-md border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-600 hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300"
                       >
                         Reset Default
                       </button>
@@ -1833,7 +2070,9 @@ export function AdminConsoleView({
                 {templateNotice && (
                   <p
                     className={`mt-1 text-xs font-medium ${
-                      templateNotice.tone === 'ok' ? 'text-emerald-700' : 'text-red-700'
+                      templateNotice.tone === 'ok'
+                        ? 'text-emerald-700 dark:text-emerald-400'
+                        : 'text-red-700 dark:text-red-400'
                     }`}
                   >
                     {templateNotice.text}
@@ -1842,14 +2081,14 @@ export function AdminConsoleView({
               </div>
 
               {googleToken ? (
-                <p className="text-xs text-emerald-700">
+                <p className="text-xs text-emerald-700 dark:text-emerald-400">
                   Gmail connected ({googleUser?.email || 'office account'}). Click{' '}
                   <strong>Approved</strong> to update Google Sheet only, or{' '}
                   <strong>Approve &amp; Send Email</strong> to update Sheet and send this formatted
                   email.
                 </p>
               ) : (
-                <p className="text-xs text-amber-700">
+                <p className="text-xs text-amber-700 dark:text-amber-400">
                   Sign in with Google to send via Gmail immediately, or click{' '}
                   <strong>Approved</strong> to update Google Sheet without sending email.
                 </p>
@@ -1861,7 +2100,7 @@ export function AdminConsoleView({
                 type="button"
                 disabled={busyRecordId === pendingApproveRecord.id}
                 onClick={() => setPendingApproveRecord(null)}
-                className="rounded-md border border-slate-300 bg-white px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                className="rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
               >
                 Cancel
               </button>
@@ -1872,7 +2111,7 @@ export function AdminConsoleView({
                 onClick={() =>
                   void executeAction(pendingApproveRecord.id, 'approve', { sendEmail: false })
                 }
-                className="inline-flex items-center gap-1.5 rounded-md border border-[#1f4e79] bg-white px-4 py-2 text-xs font-semibold text-[#1f4e79] hover:bg-[#1f4e79]/5 disabled:opacity-60"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-600 bg-white px-4 py-2 text-xs font-semibold text-indigo-700 hover:bg-indigo-50 disabled:opacity-60 dark:border-sky-400 dark:bg-slate-800 dark:text-sky-300"
               >
                 <Check className="h-3.5 w-3.5" />
                 {busyRecordId === pendingApproveRecord.id && approveModeBusy === 'sheet-only'
@@ -1889,7 +2128,7 @@ export function AdminConsoleView({
                     targetEmail: approveTargetEmail,
                   })
                 }
-                className="inline-flex items-center gap-1.5 rounded-md bg-[#1f4e79] px-4 py-2 text-xs font-semibold text-white hover:bg-[#163a5c] disabled:opacity-60"
+                className="inline-flex items-center gap-1.5 rounded-lg bg-gradient-to-r from-[#1f4e79] to-indigo-600 px-4 py-2 text-xs font-semibold text-white hover:opacity-95 disabled:opacity-60"
               >
                 <Mail className="h-3.5 w-3.5" />
                 {busyRecordId === pendingApproveRecord.id && approveModeBusy === 'with-email'
@@ -1900,28 +2139,33 @@ export function AdminConsoleView({
           </div>
         </div>
       )}
+
       {/* Follow-up SMS via Email dialog */}
       {followupRecord && (
         <div
           role="dialog"
           aria-modal="true"
           aria-labelledby="followup-dialog-title"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4"
+          className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-950/55 p-4 backdrop-blur-xs"
         >
-          <div className="w-full max-w-xl rounded-lg border border-slate-200 bg-white p-6 shadow-lg">
-            <h2 id="followup-dialog-title" className="text-lg font-bold text-slate-900">
+          <div className="w-full max-w-xl rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl dark:border-slate-700 dark:bg-slate-900">
+            <h2
+              id="followup-dialog-title"
+              className="text-lg font-bold text-slate-900 dark:text-white"
+            >
               Send Follow-up SMS via Email
             </h2>
-            <p className="mt-1 text-xs text-slate-600 font-mono-tabular">
+            <p className="mt-1 text-xs text-slate-600 font-mono-tabular dark:text-slate-400">
               Student: {followupRecord.studentId} · Phone: {followupRecord.phone} · Guardian:{' '}
-              {followupRecord.guardian} · Due: {followupRecord.due} BDT ({followupRecord.dueDate})
+              {followupRecord.guardian} · Due: {formatDueAmount(followupRecord.due)} BDT (
+              {followupRecord.dueDate})
             </p>
 
             <div className="mt-4 space-y-3">
               <div>
                 <label
                   htmlFor="followup-email"
-                  className="block text-xs font-semibold text-slate-800"
+                  className="block text-xs font-semibold text-slate-800 dark:text-slate-200"
                 >
                   Recipient Email
                 </label>
@@ -1930,7 +2174,7 @@ export function AdminConsoleView({
                   type="email"
                   value={followupTargetEmail}
                   onChange={(e) => setFollowupTargetEmail(e.target.value)}
-                  className="mt-1 block w-full rounded-md border border-slate-300 px-3 py-2 text-sm text-slate-900 focus:border-[#1f4e79] focus:outline-2 focus:outline-[#1f4e79]/20"
+                  className="mt-1 block w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-indigo-500 focus:outline-2 focus:outline-indigo-500/20 dark:border-slate-700 dark:bg-slate-800 dark:text-white"
                 />
               </div>
 
@@ -1938,37 +2182,37 @@ export function AdminConsoleView({
                 <div className="flex items-center justify-between">
                   <label
                     htmlFor="followup-msg"
-                    className="block text-xs font-semibold text-slate-800"
+                    className="block text-xs font-semibold text-slate-800 dark:text-slate-200"
                   >
                     Follow-up SMS Message
                   </label>
-                  <span className="text-[11px] text-slate-500 font-mono-tabular">
+                  <span className="text-[11px] text-slate-500 font-mono-tabular dark:text-slate-400">
                     {followupMessage.length} chars
                   </span>
                 </div>
                 <textarea
                   id="followup-msg"
-                  rows={13}
+                  rows={12}
                   value={followupMessage}
                   onChange={(e) => {
                     setFollowupMessage(e.target.value);
                     if (templateNotice) setTemplateNotice(null);
                   }}
-                  className="mt-1 block w-full rounded-md border border-slate-300 px-3.5 py-2.5 text-sm leading-relaxed text-slate-900 focus:border-[#1f4e79] focus:outline-2 focus:outline-[#1f4e79]/20"
+                  className="mt-1 block w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-sm leading-relaxed text-slate-900 focus:border-indigo-500 focus:outline-2 focus:outline-indigo-500/20 dark:border-slate-700 dark:bg-slate-800 dark:text-white"
                 />
                 <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
-                  <p className="text-[11px] text-slate-500">
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
                     Edit text above and save to reuse for future students (ID, Due Amount, Payment
                     Type &amp; Date stay automatic).
                   </p>
-                  <div className="flex items-center gap-1.5 shrink-0">
+                  <div className="flex shrink-0 items-center gap-1.5">
                     <button
                       type="button"
                       disabled={savingTemplate || !followupMessage.trim()}
                       onClick={() =>
                         void handleSaveEmailTemplate(followupMessage, followupRecord, 'save')
                       }
-                      className="rounded border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-medium text-[#1f4e79] hover:bg-slate-50 disabled:opacity-50"
+                      className="rounded-md border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-medium text-[#1f4e79] hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-sky-300"
                     >
                       {savingTemplate ? 'Saving…' : 'Save Template'}
                     </button>
@@ -1977,7 +2221,7 @@ export function AdminConsoleView({
                         type="button"
                         disabled={savingTemplate}
                         onClick={() => void handleSaveEmailTemplate('', followupRecord, 'reset')}
-                        className="rounded border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-600 hover:bg-slate-50 disabled:opacity-50"
+                        className="rounded-md border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-600 hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300"
                       >
                         Reset Default
                       </button>
@@ -1987,7 +2231,9 @@ export function AdminConsoleView({
                 {templateNotice && (
                   <p
                     className={`mt-1 text-xs font-medium ${
-                      templateNotice.tone === 'ok' ? 'text-emerald-700' : 'text-red-700'
+                      templateNotice.tone === 'ok'
+                        ? 'text-emerald-700 dark:text-emerald-400'
+                        : 'text-red-700 dark:text-red-400'
                     }`}
                   >
                     {templateNotice.text}
@@ -1996,22 +2242,22 @@ export function AdminConsoleView({
               </div>
 
               {!googleToken ? (
-                <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-slate-200 bg-slate-50 px-3 py-2.5 text-xs text-slate-700">
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2.5 text-xs text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300">
                   <span>
-                    Sign in with Google to send this directly through Gmail without SMTP
-                    passwords, or use Copy SMS Text / Open Email App.
+                    Sign in with Google to send directly through Gmail, or use Copy SMS Text / Open
+                    Email App.
                   </span>
                   <button
                     type="button"
                     disabled={isSigningInGoogle}
                     onClick={() => void handleGoogleSignIn()}
-                    className="rounded border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-800 hover:bg-slate-100 disabled:opacity-60 whitespace-nowrap shrink-0"
+                    className="rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-800 hover:bg-slate-100 disabled:opacity-60 whitespace-nowrap shrink-0 dark:border-slate-600 dark:bg-slate-700 dark:text-white"
                   >
                     {isSigningInGoogle ? 'Signing in…' : 'Sign in with Google'}
                   </button>
                 </div>
               ) : (
-                <p className="text-xs text-emerald-700">
+                <p className="text-xs text-emerald-700 dark:text-emerald-400">
                   Will send directly from Gmail ({googleUser?.email || 'connected account'}) and
                   update Last Reminder date.
                 </p>
@@ -2028,7 +2274,7 @@ export function AdminConsoleView({
                       window.setTimeout(() => setCopiedSmsText(false), 1800);
                     });
                   }}
-                  className="rounded-md border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                  className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
                 >
                   {copiedSmsText ? 'SMS Copied' : 'Copy SMS Text'}
                 </button>
@@ -2039,7 +2285,7 @@ export function AdminConsoleView({
                       due: followupRecord.due,
                     }),
                   )}&body=${encodeURIComponent(followupMessage)}`}
-                  className="rounded-md border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                  className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
                 >
                   Open Email App
                 </a>
@@ -2050,7 +2296,7 @@ export function AdminConsoleView({
                   type="button"
                   disabled={sendingFollowup}
                   onClick={() => setFollowupRecord(null)}
-                  className="rounded-md border border-slate-300 bg-white px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                  className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
                 >
                   Cancel
                 </button>
@@ -2119,7 +2365,7 @@ export function AdminConsoleView({
                         });
                       }
                       setFollowupRecord(null);
-                      await fetchRecords(query);
+                      await fetchRecords();
                     } catch {
                       setStatusMessage({
                         text: 'Network error sending follow-up.',
@@ -2129,7 +2375,7 @@ export function AdminConsoleView({
                       setSendingFollowup(false);
                     }
                   }}
-                  className="rounded-md bg-[#1f4e79] px-4 py-2 text-xs font-semibold text-white hover:bg-[#163a5c] disabled:opacity-60"
+                  className="rounded-lg bg-gradient-to-r from-[#1f4e79] to-indigo-600 px-4 py-2 text-xs font-semibold text-white hover:opacity-95 disabled:opacity-60"
                 >
                   {sendingFollowup
                     ? 'Sending…'
@@ -2149,13 +2395,16 @@ export function AdminConsoleView({
           role="dialog"
           aria-modal="true"
           aria-labelledby="reminders-confirm-title"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4"
+          className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-950/55 p-4 backdrop-blur-xs"
         >
-          <div className="w-full max-w-md rounded-lg border border-slate-200 bg-white p-6 shadow-lg">
-            <h2 id="reminders-confirm-title" className="text-lg font-bold text-slate-900">
+          <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl dark:border-slate-700 dark:bg-slate-900">
+            <h2
+              id="reminders-confirm-title"
+              className="text-lg font-bold text-slate-900 dark:text-white"
+            >
               Send Overdue Payment Reminders?
             </h2>
-            <p className="mt-2 text-sm leading-relaxed text-slate-600">
+            <p className="mt-2 text-sm leading-relaxed text-slate-600 dark:text-slate-400">
               Check all unpaid submissions whose due payment date has passed (every{' '}
               {dashboard?.remindEveryDays ?? 3} days){' '}
               {googleToken
@@ -2167,7 +2416,7 @@ export function AdminConsoleView({
                 type="button"
                 disabled={runningReminders}
                 onClick={() => setConfirmRunReminders(false)}
-                className="rounded-md border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50"
+                className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
               >
                 Cancel
               </button>
@@ -2175,7 +2424,7 @@ export function AdminConsoleView({
                 type="button"
                 disabled={runningReminders}
                 onClick={() => void handleRunReminders()}
-                className="rounded-md bg-[#1f4e79] px-4 py-2 text-sm font-semibold text-white hover:bg-[#163a5c] disabled:opacity-60"
+                className="rounded-lg bg-gradient-to-r from-[#1f4e79] to-indigo-600 px-4 py-2 text-sm font-semibold text-white hover:opacity-95 disabled:opacity-60"
               >
                 {runningReminders
                   ? 'Sending…'
@@ -2187,6 +2436,7 @@ export function AdminConsoleView({
           </div>
         </div>
       )}
+
       {showQrModal && (
         <StudentQrCodeModal
           semesterName={dashboard?.semesterName || semesterButtons[0]}
@@ -2199,13 +2449,16 @@ export function AdminConsoleView({
           role="dialog"
           aria-modal="true"
           aria-labelledby="edit-semester-title"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4"
+          className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-950/55 p-4 backdrop-blur-xs"
         >
-          <div className="w-full max-w-md rounded-lg border border-slate-200 bg-white p-6 shadow-lg">
-            <h2 id="edit-semester-title" className="text-lg font-bold text-slate-900">
+          <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl dark:border-slate-700 dark:bg-slate-900">
+            <h2
+              id="edit-semester-title"
+              className="text-lg font-bold text-slate-900 dark:text-white"
+            >
               Edit Semester Name
             </h2>
-            <p className="mt-1 text-xs text-slate-600 font-mono-tabular">
+            <p className="mt-1 text-xs text-slate-600 font-mono-tabular dark:text-slate-400">
               Student: {editingSemesterRecord.studentId} ({editingSemesterRecord.pdate})
             </p>
 
@@ -2215,10 +2468,10 @@ export function AdminConsoleView({
                   key={preset}
                   type="button"
                   onClick={() => setRecordSemesterDraft(preset)}
-                  className={`rounded border px-2.5 py-1 text-xs font-medium transition-colors ${
+                  className={`rounded-md border px-2.5 py-1 text-xs font-medium transition-colors ${
                     recordSemesterDraft === preset
-                      ? 'border-[#1f4e79] bg-[#1f4e79] text-white'
-                      : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+                      ? 'border-indigo-600 bg-indigo-600 text-white'
+                      : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200'
                   }`}
                 >
                   {preset}
@@ -2236,7 +2489,7 @@ export function AdminConsoleView({
               <div>
                 <label
                   htmlFor="record-semester-input"
-                  className="block text-xs font-semibold text-slate-800"
+                  className="block text-xs font-semibold text-slate-800 dark:text-slate-200"
                 >
                   Semester Name
                 </label>
@@ -2246,7 +2499,7 @@ export function AdminConsoleView({
                   value={recordSemesterDraft}
                   onChange={(e) => setRecordSemesterDraft(e.target.value)}
                   maxLength={80}
-                  className="mt-1 block w-full rounded-md border border-slate-300 px-3 py-2 text-sm text-slate-900 focus:border-[#1f4e79] focus:outline-2 focus:outline-[#1f4e79]/20"
+                  className="mt-1 block w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-indigo-500 focus:outline-2 focus:outline-indigo-500/20 dark:border-slate-700 dark:bg-slate-800 dark:text-white"
                 />
               </div>
 
@@ -2255,14 +2508,14 @@ export function AdminConsoleView({
                   type="button"
                   disabled={savingRecordSemester}
                   onClick={() => setEditingSemesterRecord(null)}
-                  className="rounded-md border border-slate-300 bg-white px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                  className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
                   disabled={savingRecordSemester || !recordSemesterDraft.trim()}
-                  className="rounded-md bg-[#1f4e79] px-4 py-2 text-xs font-semibold text-white hover:bg-[#163a5c] disabled:opacity-60"
+                  className="rounded-lg bg-gradient-to-r from-[#1f4e79] to-indigo-600 px-4 py-2 text-xs font-semibold text-white hover:opacity-95 disabled:opacity-60"
                 >
                   {savingRecordSemester ? 'Saving…' : 'Save Semester'}
                 </button>
@@ -2277,13 +2530,13 @@ export function AdminConsoleView({
           role="dialog"
           aria-modal="true"
           aria-labelledby="edit-due-title"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4"
+          className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-950/55 p-4 backdrop-blur-xs"
         >
-          <div className="w-full max-w-md rounded-lg border border-slate-200 bg-white p-6 shadow-lg">
-            <h2 id="edit-due-title" className="text-lg font-bold text-slate-900">
+          <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl dark:border-slate-700 dark:bg-slate-900">
+            <h2 id="edit-due-title" className="text-lg font-bold text-slate-900 dark:text-white">
               Edit Due Amount
             </h2>
-            <p className="mt-1 text-xs text-slate-600 font-mono-tabular">
+            <p className="mt-1 text-xs text-slate-600 font-mono-tabular dark:text-slate-400">
               Student: {editingDueRecord.studentId} ({editingDueRecord.pdate}) · Current:{' '}
               {formatDueAmount(editingDueRecord.due)} BDT
             </p>
@@ -2298,7 +2551,7 @@ export function AdminConsoleView({
               <div>
                 <label
                   htmlFor="record-due-input"
-                  className="block text-xs font-semibold text-slate-800"
+                  className="block text-xs font-semibold text-slate-800 dark:text-slate-200"
                 >
                   Due Amount (BDT)
                 </label>
@@ -2311,21 +2564,21 @@ export function AdminConsoleView({
                   inputMode="decimal"
                   value={recordDueDraft}
                   onChange={(e) => setRecordDueDraft(e.target.value)}
-                  className="mt-1 block w-full rounded-md border border-slate-300 px-3 py-2 text-sm text-slate-900 font-mono-tabular focus:border-[#1f4e79] focus:outline-2 focus:outline-[#1f4e79]/20"
+                  className="mt-1 block w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 font-mono-tabular focus:border-indigo-500 focus:outline-2 focus:outline-indigo-500/20 dark:border-slate-700 dark:bg-slate-800 dark:text-white"
                   autoFocus
                 />
                 {recordDueDraft.trim() !== '' &&
                   Number.isFinite(Number(recordDueDraft.replace(/,/g, '').trim())) &&
                   Number(recordDueDraft.replace(/,/g, '').trim()) >= 0 && (
-                    <p className="mt-1.5 text-xs text-slate-600">
+                    <p className="mt-1.5 text-xs text-slate-600 dark:text-slate-300">
                       Email wording:{' '}
-                      <span className="font-semibold text-[#1f4e79]">
+                      <span className="font-semibold text-indigo-700 dark:text-sky-400">
                         {getPaymentTerminology(recordDueDraft)}
                       </span>{' '}
                       (BDT {formatDueAmount(recordDueDraft)})
                     </p>
                   )}
-                <p className="mt-1 text-[11px] text-slate-500">
+                <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
                   Saves immediately and syncs automatically to the student&apos;s Google Sheet row.
                 </p>
               </div>
@@ -2335,14 +2588,14 @@ export function AdminConsoleView({
                   type="button"
                   disabled={savingRecordDue}
                   onClick={() => setEditingDueRecord(null)}
-                  className="rounded-md border border-slate-300 bg-white px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                  className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
                   disabled={savingRecordDue || !recordDueDraft.trim()}
-                  className="rounded-md bg-[#1f4e79] px-4 py-2 text-xs font-semibold text-white hover:bg-[#163a5c] disabled:opacity-60"
+                  className="rounded-lg bg-gradient-to-r from-[#1f4e79] to-indigo-600 px-4 py-2 text-xs font-semibold text-white hover:opacity-95 disabled:opacity-60"
                 >
                   {savingRecordDue ? 'Saving & Syncing…' : 'Save & Sync'}
                 </button>

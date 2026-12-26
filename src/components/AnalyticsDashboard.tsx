@@ -1,0 +1,1171 @@
+import { useMemo, useState } from 'react';
+import {
+  ResponsiveContainer,
+  BarChart,
+  Bar,
+  ComposedChart,
+  Area,
+  Line,
+  PieChart,
+  Pie,
+  Cell,
+  XAxis,
+  YAxis,
+  CartesianGrid,
+  Tooltip,
+  Legend,
+} from 'recharts';
+import {
+  FileStack,
+  Users,
+  Wallet,
+  BadgeCheck,
+  AlertTriangle,
+  Clock,
+  CheckCircle2,
+  CalendarClock,
+  Search,
+  Filter,
+  RotateCcw,
+  ArrowUpRight,
+  TrendingUp,
+} from 'lucide-react';
+import { DEPTS, type DeptCode, type PermissionRecord } from '../types';
+import {
+  TERM_OPTIONS,
+  buildDeptSeries,
+  buildSemesterSeries,
+  buildStudentSummaries,
+  buildYearSeries,
+  computeKpis,
+  filterRecordsByAnalytics,
+  formatBdtCompact,
+  formatBdtFull,
+  getAvailableSemesters,
+  getAvailableYears,
+  isRecordOverdue,
+  type AcademicTerm,
+  type DashboardScope,
+} from '../lib/analytics';
+
+interface AnalyticsDashboardProps {
+  scope: DashboardScope;
+  onChangeScope: (next: DashboardScope) => void;
+  records: PermissionRecord[];
+  todayIso: string;
+  isDark: boolean;
+  onOpenStudent: (studentId: string) => void;
+  onOpenRecords: () => void;
+}
+
+const PIE_COLORS = ['#0d9488', '#f43f5e']; // teal (paid), rose (outstanding)
+
+export function AnalyticsDashboard({
+  scope,
+  onChangeScope,
+  records,
+  todayIso,
+  isDark,
+  onOpenStudent,
+  onOpenRecords,
+}: AnalyticsDashboardProps) {
+  const [selectedTerm, setSelectedTerm] = useState<'All' | AcademicTerm>('All');
+  const [selectedYear, setSelectedYear] = useState<'All' | string>('All');
+  const [selectedSemester, setSelectedSemester] = useState<'All' | string>('All');
+  const [selectedDept, setSelectedDept] = useState<'All' | DeptCode>('All');
+  const [quickStudentQuery, setQuickStudentQuery] = useState('');
+
+  const availableYears = useMemo(() => getAvailableYears(records), [records]);
+  const availableSemesters = useMemo(() => getAvailableSemesters(records), [records]);
+
+  const filteredRecords = useMemo(
+    () =>
+      filterRecordsByAnalytics(records, {
+        term: selectedTerm,
+        year: selectedYear,
+        semesterName: selectedSemester,
+        dept: selectedDept,
+      }),
+    [records, selectedTerm, selectedYear, selectedSemester, selectedDept],
+  );
+
+  const kpis = useMemo(() => computeKpis(filteredRecords, todayIso), [filteredRecords, todayIso]);
+  const semesterSeries = useMemo(
+    () => buildSemesterSeries(filteredRecords, todayIso),
+    [filteredRecords, todayIso],
+  );
+  const yearSeries = useMemo(
+    () => buildYearSeries(filteredRecords, todayIso),
+    [filteredRecords, todayIso],
+  );
+  const deptSeries = useMemo(
+    () => buildDeptSeries(filteredRecords, todayIso),
+    [filteredRecords, todayIso],
+  );
+  const studentSummaries = useMemo(
+    () => buildStudentSummaries(filteredRecords, todayIso),
+    [filteredRecords, todayIso],
+  );
+
+  const pieData = useMemo(
+    () => [
+      { name: 'Collected (Paid)', value: kpis.totalCollected, count: kpis.paidCount },
+      { name: 'Outstanding (Due)', value: kpis.outstandingBalance, count: kpis.unpaidCount },
+    ],
+    [kpis.totalCollected, kpis.outstandingBalance, kpis.paidCount, kpis.unpaidCount],
+  );
+
+  const hasFilters =
+    selectedTerm !== 'All' ||
+    selectedYear !== 'All' ||
+    selectedSemester !== 'All' ||
+    selectedDept !== 'All';
+
+  const quickSearchMatches = useMemo(() => {
+    const q = quickStudentQuery.trim().toUpperCase();
+    if (!q) return [];
+    return buildStudentSummaries(records, todayIso)
+      .filter(
+        (s) =>
+          s.studentId.includes(q) ||
+          s.email.toUpperCase().includes(q) ||
+          s.phone.includes(q),
+      )
+      .slice(0, 6);
+  }, [quickStudentQuery, records, todayIso]);
+
+  const topOutstandingStudents = useMemo(() => {
+    return studentSummaries.slice(0, 6);
+  }, [studentSummaries]);
+
+  const scopeMeta = useMemo(() => {
+    if (scope === 'semester') {
+      return {
+        title: 'Semester-wise Dashboard',
+        subtitle:
+          'Compare Spring, Summer, and Fall submissions, collection performance, and pending dues.',
+        badge: 'Semester View',
+      };
+    }
+    if (scope === 'year') {
+      return {
+        title: 'Year-wise Dashboard',
+        subtitle:
+          'Track academic year trends with combined semester reporting across all departments.',
+        badge: 'Academic Year View',
+      };
+    }
+    return {
+      title: 'Overall Analytics Dashboard',
+      subtitle:
+        'Combined live financial statistics across all semesters, academic years, and FSIT departments.',
+      badge: 'All Semesters & Years',
+    };
+  }, [scope]);
+
+  const activeFilterSummary = useMemo(() => {
+    const parts: string[] = [];
+    if (selectedTerm !== 'All') parts.push(selectedTerm);
+    if (selectedYear !== 'All') parts.push(selectedYear);
+    if (selectedSemester !== 'All') parts.push(selectedSemester);
+    if (selectedDept !== 'All') parts.push(selectedDept);
+    return parts.length > 0 ? parts.join(' · ') : 'All records';
+  }, [selectedTerm, selectedYear, selectedSemester, selectedDept]);
+
+  const gridColor = isDark ? '#1e293b' : '#e2e8f0';
+  const tickColor = isDark ? '#94a3b8' : '#64748b';
+  const tooltipStyle = {
+    backgroundColor: isDark ? '#0f172a' : '#ffffff',
+    borderColor: isDark ? '#334155' : '#e2e8f0',
+    borderRadius: '12px',
+    fontSize: '12px',
+    color: isDark ? '#f8fafc' : '#0f172a',
+    boxShadow: '0 12px 28px -8px rgba(15, 23, 42, 0.22)',
+  };
+
+  function resetFilters() {
+    setSelectedTerm('All');
+    setSelectedYear('All');
+    setSelectedSemester('All');
+    setSelectedDept('All');
+  }
+
+  return (
+    <div className="space-y-5">
+      {/* Vibrant Gradient Banner + Quick Student Finder */}
+      <div className="relative overflow-hidden rounded-2xl bg-gradient-to-br from-[#163a5c] via-indigo-700 to-violet-700 p-5 text-white shadow-sm sm:p-6">
+        <div className="pointer-events-none absolute -right-16 -top-16 h-56 w-56 rounded-full bg-teal-400/20 blur-3xl" />
+        <div className="pointer-events-none absolute -bottom-20 left-1/3 h-52 w-52 rounded-full bg-sky-300/20 blur-3xl" />
+
+        <div className="relative flex flex-col gap-5 xl:flex-row xl:items-end xl:justify-between">
+          <div className="max-w-2xl">
+            <div className="flex flex-wrap items-center gap-2 text-xs text-blue-100">
+              <span className="font-medium">{scopeMeta.badge}</span>
+              <span aria-hidden="true">·</span>
+              <span>Filter: {activeFilterSummary}</span>
+              <span aria-hidden="true">·</span>
+              <span className="font-mono-tabular">
+                {kpis.totalApplications} record{kpis.totalApplications === 1 ? '' : 's'}
+              </span>
+            </div>
+            <h2 className="mt-1.5 text-xl font-bold tracking-tight sm:text-2xl">
+              {scopeMeta.title}
+            </h2>
+            <p className="mt-1 text-xs leading-relaxed text-blue-100/95 sm:text-sm">
+              {scopeMeta.subtitle}
+            </p>
+
+            {/* Quick view switcher */}
+            <div className="mt-4 inline-flex flex-wrap items-center gap-1 rounded-xl bg-white/12 p-1 backdrop-blur-xs ring-1 ring-white/20">
+              {(
+                [
+                  ['overall', 'Overall Dashboard'],
+                  ['semester', 'Semester-wise'],
+                  ['year', 'Year-wise'],
+                ] as const
+              ).map(([key, label]) => (
+                <button
+                  key={key}
+                  type="button"
+                  onClick={() => onChangeScope(key)}
+                  className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition-all whitespace-nowrap shrink-0 ${
+                    scope === key
+                      ? 'bg-white text-indigo-800 shadow-xs'
+                      : 'text-white/90 hover:bg-white/15 hover:text-white'
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* Right side: Collection progress + Find a Student */}
+          <div className="flex w-full flex-col gap-3 sm:flex-row sm:items-end xl:w-auto">
+            <div className="relative w-full sm:w-72">
+              <label
+                htmlFor="dash-student-search"
+                className="mb-1 block text-[11px] font-medium text-blue-100"
+              >
+                Find a student due history
+              </label>
+              <div className="relative">
+                <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                <input
+                  id="dash-student-search"
+                  type="search"
+                  value={quickStudentQuery}
+                  onChange={(e) => setQuickStudentQuery(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && quickSearchMatches.length > 0) {
+                      onOpenStudent(quickSearchMatches[0].studentId);
+                      setQuickStudentQuery('');
+                    }
+                  }}
+                  placeholder="Enter Student ID (e.g. 142-26-607)"
+                  className="w-full rounded-xl border border-white/25 bg-white/95 py-2 pl-9 pr-3 text-xs text-slate-900 placeholder:text-slate-400 focus:border-teal-300 focus:outline-2 focus:outline-teal-300/40"
+                />
+              </div>
+              {quickSearchMatches.length > 0 && (
+                <div className="absolute left-0 right-0 top-full z-20 mt-1.5 overflow-hidden rounded-xl border border-slate-200 bg-white shadow-xl dark:border-slate-700 dark:bg-slate-900">
+                  {quickSearchMatches.map((s) => (
+                    <button
+                      key={s.studentId}
+                      type="button"
+                      onClick={() => {
+                        onOpenStudent(s.studentId);
+                        setQuickStudentQuery('');
+                      }}
+                      className="flex w-full items-center justify-between gap-2 border-b border-slate-100 px-3 py-2 text-left text-xs transition-colors last:border-b-0 hover:bg-indigo-50 dark:border-slate-800 dark:hover:bg-slate-800"
+                    >
+                      <div>
+                        <span className="font-mono-tabular font-bold text-slate-900 dark:text-slate-100">
+                          {s.studentId}
+                        </span>
+                        <span className="ml-2 text-slate-500 dark:text-slate-400">{s.dept}</span>
+                      </div>
+                      <span className="font-mono-tabular font-semibold text-rose-600 dark:text-rose-400">
+                        {formatBdtCompact(s.outstandingBalance)} due
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div className="rounded-xl bg-white/12 px-4 py-2.5 ring-1 ring-white/20 backdrop-blur-xs sm:min-w-[180px]">
+              <div className="flex items-center justify-between gap-3 text-[11px] text-blue-100">
+                <span>Collection Rate</span>
+                <span className="font-mono-tabular font-bold text-white">{kpis.collectionRate}%</span>
+              </div>
+              <div className="mt-1.5 h-2 w-full overflow-hidden rounded-full bg-white/20">
+                <div
+                  className="h-full rounded-full bg-gradient-to-r from-teal-300 to-emerald-300 transition-all duration-300"
+                  style={{ width: `${Math.min(100, Math.max(0, kpis.collectionRate))}%` }}
+                />
+              </div>
+              <p className="mt-1 text-[10px] text-blue-100/85 font-mono-tabular">
+                {formatBdtCompact(kpis.totalCollected)} / {formatBdtCompact(kpis.totalDue)} BDT
+              </p>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* Combined Semester + Year + Department Filter Bar */}
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white px-4 py-3.5 shadow-xs dark:border-slate-800 dark:bg-slate-900">
+        <div className="flex flex-wrap items-center gap-3">
+          <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200">
+            <Filter className="h-3.5 w-3.5 text-indigo-600 dark:text-indigo-400" />
+            <span>Filters</span>
+          </div>
+
+          {/* Term Filter Pills (Interactive Filter Controls) */}
+          <div className="flex flex-wrap items-center gap-1 rounded-lg bg-slate-100 p-1 dark:bg-slate-800">
+            {(['All', ...TERM_OPTIONS] as const).map((term) => (
+              <button
+                key={term}
+                type="button"
+                onClick={() => {
+                  setSelectedTerm(term);
+                  setSelectedSemester('All');
+                }}
+                className={`rounded-md px-2.5 py-1 text-xs font-semibold transition-all whitespace-nowrap shrink-0 ${
+                  selectedTerm === term
+                    ? 'bg-gradient-to-r from-blue-600 to-indigo-600 text-white shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white'
+                }`}
+              >
+                {term === 'All' ? 'All Terms' : term}
+              </button>
+            ))}
+          </div>
+
+          {/* Year Select */}
+          <div className="flex items-center gap-1.5">
+            <label htmlFor="filter-year" className="text-xs font-medium text-slate-500 dark:text-slate-400">
+              Year
+            </label>
+            <select
+              id="filter-year"
+              value={selectedYear}
+              onChange={(e) => {
+                setSelectedYear(e.target.value);
+                setSelectedSemester('All');
+              }}
+              className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-800 focus:border-indigo-500 focus:outline-2 focus:outline-indigo-500/20 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+            >
+              <option value="All">All Years</option>
+              {availableYears.map((yr) => (
+                <option key={yr} value={yr}>
+                  {yr}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          {/* Specific Semester Select */}
+          <div className="flex items-center gap-1.5">
+            <label
+              htmlFor="filter-semester"
+              className="text-xs font-medium text-slate-500 dark:text-slate-400"
+            >
+              Semester
+            </label>
+            <select
+              id="filter-semester"
+              value={selectedSemester}
+              onChange={(e) => setSelectedSemester(e.target.value)}
+              className="max-w-[210px] rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-800 focus:border-indigo-500 focus:outline-2 focus:outline-indigo-500/20 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+            >
+              <option value="All">All Semesters</option>
+              {availableSemesters.map((sem) => (
+                <option key={sem} value={sem}>
+                  {sem}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          {/* Dept Select */}
+          <div className="flex items-center gap-1.5">
+            <label htmlFor="filter-dept" className="text-xs font-medium text-slate-500 dark:text-slate-400">
+              Dept.
+            </label>
+            <select
+              id="filter-dept"
+              value={selectedDept}
+              onChange={(e) => setSelectedDept(e.target.value as 'All' | DeptCode)}
+              className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-800 focus:border-indigo-500 focus:outline-2 focus:outline-indigo-500/20 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+            >
+              <option value="All">All Depts</option>
+              {DEPTS.map((d) => (
+                <option key={d} value={d}>
+                  {d}
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-2">
+          {hasFilters && (
+            <button
+              type="button"
+              onClick={resetFilters}
+              className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+            >
+              <RotateCcw className="h-3 w-3" />
+              Reset
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={onOpenRecords}
+            className="inline-flex items-center gap-1 rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-indigo-700 dark:bg-indigo-600 dark:hover:bg-indigo-500"
+          >
+            Manage Records
+            <ArrowUpRight className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      </div>
+
+      {/* 8 Colorful KPI Cards */}
+      <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 xl:grid-cols-4">
+        <KpiCard
+          label="Total Applications"
+          value={kpis.totalApplications.toLocaleString('en-US')}
+          sub={`${kpis.approvalRate}% approved overall`}
+          icon={<FileStack className="h-5 w-5" />}
+          accent="blue"
+        />
+        <KpiCard
+          label="Unique Students"
+          value={kpis.uniqueStudents.toLocaleString('en-US')}
+          sub={`Avg ${kpis.uniqueStudents > 0 ? (kpis.totalApplications / kpis.uniqueStudents).toFixed(1) : '0'} applications/student`}
+          icon={<Users className="h-5 w-5" />}
+          accent="indigo"
+        />
+        <KpiCard
+          label="Total Due"
+          value={`${formatBdtFull(kpis.totalDue)} BDT`}
+          sub={`${formatBdtCompact(kpis.totalDue)} total committed`}
+          icon={<Wallet className="h-5 w-5" />}
+          accent="violet"
+        />
+        <KpiCard
+          label="Total Collected"
+          value={`${formatBdtFull(kpis.totalCollected)} BDT`}
+          sub={`${kpis.paidCount} paid · ${kpis.collectionRate}% recovered`}
+          icon={<BadgeCheck className="h-5 w-5" />}
+          accent="teal"
+        />
+        <KpiCard
+          label="Outstanding Balance"
+          value={`${formatBdtFull(kpis.outstandingBalance)} BDT`}
+          sub={`${kpis.unpaidCount} unpaid commitment${kpis.unpaidCount === 1 ? '' : 's'}`}
+          icon={<AlertTriangle className="h-5 w-5" />}
+          accent="rose"
+        />
+        <KpiCard
+          label="Pending Approvals"
+          value={kpis.pendingApprovals.toLocaleString('en-US')}
+          sub="Awaiting office review"
+          icon={<Clock className="h-5 w-5" />}
+          accent="amber"
+        />
+        <KpiCard
+          label="Approved Applications"
+          value={kpis.approvedApplications.toLocaleString('en-US')}
+          sub={`${kpis.approvalRate}% of filtered total`}
+          icon={<CheckCircle2 className="h-5 w-5" />}
+          accent="emerald"
+        />
+        <KpiCard
+          label="Overdue Payments"
+          value={kpis.overdueCount.toLocaleString('en-US')}
+          sub={`${formatBdtFull(kpis.overdueAmount)} BDT past deadline`}
+          icon={<CalendarClock className="h-5 w-5" />}
+          accent="red"
+        />
+      </div>
+
+      {/* Charts Grid */}
+      {filteredRecords.length === 0 ? (
+        <div className="rounded-2xl border border-dashed border-slate-300 bg-white p-12 text-center dark:border-slate-700 dark:bg-slate-900">
+          <p className="text-sm font-semibold text-slate-800 dark:text-slate-200">
+            No submissions match the selected filters.
+          </p>
+          <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+            Try switching term, academic year, or department filters to view live analytics.
+          </p>
+          {hasFilters && (
+            <button
+              type="button"
+              onClick={resetFilters}
+              className="mt-4 rounded-lg bg-indigo-600 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-700"
+            >
+              Reset All Filters
+            </button>
+          )}
+        </div>
+      ) : (
+        <>
+          <div className="grid grid-cols-1 gap-4 xl:grid-cols-12">
+            {/* Primary chart adapts to active scope */}
+            <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs xl:col-span-8 dark:border-slate-800 dark:bg-slate-900">
+              <div className="mb-4 flex flex-wrap items-start justify-between gap-2">
+                <div>
+                  <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                    {scope === 'year'
+                      ? 'Year-wise Financial & Application Trends'
+                      : 'Semester-wise Collection vs Outstanding (BDT)'}
+                  </h3>
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    {scope === 'year'
+                      ? 'Combined totals across Spring, Summer, and Fall for each academic year'
+                      : 'Hover bars for exact BDT amounts and collection ratios'}
+                  </p>
+                </div>
+                <span className="inline-flex items-center gap-1 text-xs font-medium text-indigo-600 dark:text-indigo-400">
+                  <TrendingUp className="h-3.5 w-3.5" />
+                  {scope === 'year' ? `${yearSeries.length} year(s)` : `${semesterSeries.length} semester(s)`}
+                </span>
+              </div>
+              <div className="h-72 w-full">
+                <ResponsiveContainer width="100%" height="100%">
+                  {scope === 'year' ? (
+                    <ComposedChart
+                      data={yearSeries}
+                      margin={{ top: 10, right: 16, left: 0, bottom: 5 }}
+                    >
+                      <defs>
+                        <linearGradient id="yearTotalGrad" x1="0" y1="0" x2="0" y2="1">
+                          <stop offset="5%" stopColor="#6366f1" stopOpacity={0.28} />
+                          <stop offset="95%" stopColor="#6366f1" stopOpacity={0.02} />
+                        </linearGradient>
+                      </defs>
+                      <CartesianGrid strokeDasharray="3 3" stroke={gridColor} vertical={false} />
+                      <XAxis
+                        dataKey="year"
+                        tick={{ fill: tickColor, fontSize: 12 }}
+                        axisLine={{ stroke: gridColor }}
+                        tickLine={false}
+                      />
+                      <YAxis
+                        yAxisId="left"
+                        tickFormatter={(v) => formatBdtCompact(Number(v))}
+                        tick={{ fill: tickColor, fontSize: 11 }}
+                        axisLine={false}
+                        tickLine={false}
+                        width={54}
+                      />
+                      <YAxis
+                        yAxisId="right"
+                        orientation="right"
+                        allowDecimals={false}
+                        tick={{ fill: tickColor, fontSize: 11 }}
+                        axisLine={false}
+                        tickLine={false}
+                        width={36}
+                      />
+                      <Tooltip
+                        contentStyle={tooltipStyle}
+                        formatter={(value: unknown, name: unknown) => {
+                          if (String(name) === 'Applications') return [Number(value) || 0, 'Applications'];
+                          return [`BDT ${formatBdtFull(Number(value) || 0)}`, String(name)];
+                        }}
+                      />
+                      <Legend wrapperStyle={{ fontSize: '12px' }} />
+                      <Area
+                        yAxisId="left"
+                        type="monotone"
+                        dataKey="totalDue"
+                        name="Total Due"
+                        stroke="#6366f1"
+                        strokeWidth={2.5}
+                        fill="url(#yearTotalGrad)"
+                      />
+                      <Bar
+                        yAxisId="left"
+                        dataKey="collected"
+                        name="Collected"
+                        fill="#0d9488"
+                        radius={[6, 6, 0, 0]}
+                        maxBarSize={42}
+                      />
+                      <Line
+                        yAxisId="right"
+                        type="monotone"
+                        dataKey="applications"
+                        name="Applications"
+                        stroke="#f59e0b"
+                        strokeWidth={2.5}
+                        dot={{ r: 4, fill: '#f59e0b' }}
+                      />
+                    </ComposedChart>
+                  ) : (
+                    <BarChart
+                      data={semesterSeries}
+                      margin={{ top: 10, right: 16, left: 0, bottom: 5 }}
+                    >
+                      <CartesianGrid strokeDasharray="3 3" stroke={gridColor} vertical={false} />
+                      <XAxis
+                        dataKey="shortLabel"
+                        tick={{ fill: tickColor, fontSize: 11 }}
+                        axisLine={{ stroke: gridColor }}
+                        tickLine={false}
+                      />
+                      <YAxis
+                        tickFormatter={(v) => formatBdtCompact(Number(v))}
+                        tick={{ fill: tickColor, fontSize: 11 }}
+                        axisLine={false}
+                        tickLine={false}
+                        width={54}
+                      />
+                      <Tooltip
+                        contentStyle={tooltipStyle}
+                        formatter={(value: unknown, name: unknown) => [
+                          `BDT ${formatBdtFull(Number(value) || 0)}`,
+                          String(name),
+                        ]}
+                      />
+                      <Legend wrapperStyle={{ fontSize: '12px' }} />
+                      <Bar
+                        dataKey="collected"
+                        name="Collected (Paid)"
+                        fill="#0d9488"
+                        radius={[6, 6, 0, 0]}
+                        maxBarSize={48}
+                      />
+                      <Bar
+                        dataKey="outstanding"
+                        name="Outstanding (Due)"
+                        fill="#6366f1"
+                        radius={[6, 6, 0, 0]}
+                        maxBarSize={48}
+                      />
+                    </BarChart>
+                  )}
+                </ResponsiveContainer>
+              </div>
+            </div>
+
+            {/* Paid vs Outstanding Donut */}
+            <div className="flex flex-col rounded-2xl border border-slate-200 bg-white p-5 shadow-xs xl:col-span-4 dark:border-slate-800 dark:bg-slate-900">
+              <div>
+                <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                  Paid vs Outstanding Comparison
+                </h3>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  Financial recovery share in BDT
+                </p>
+              </div>
+              <div className="relative mt-2 h-56 flex-1 min-h-[220px]">
+                <ResponsiveContainer width="100%" height="100%">
+                  <PieChart>
+                    <Pie
+                      data={pieData}
+                      dataKey="value"
+                      nameKey="name"
+                      cx="50%"
+                      cy="50%"
+                      innerRadius={62}
+                      outerRadius={88}
+                      paddingAngle={kpis.totalCollected > 0 && kpis.outstandingBalance > 0 ? 4 : 0}
+                      stroke="none"
+                    >
+                      {pieData.map((entry, idx) => (
+                        <Cell key={entry.name} fill={PIE_COLORS[idx % PIE_COLORS.length]} />
+                      ))}
+                    </Pie>
+                    <Tooltip
+                      contentStyle={tooltipStyle}
+                      formatter={(value: unknown, name: unknown) => [
+                        `BDT ${formatBdtFull(Number(value) || 0)}`,
+                        String(name),
+                      ]}
+                    />
+                  </PieChart>
+                </ResponsiveContainer>
+                <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center">
+                  <span className="text-2xl font-bold text-slate-900 font-mono-tabular dark:text-white">
+                    {kpis.collectionRate}%
+                  </span>
+                  <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                    Collected
+                  </span>
+                </div>
+              </div>
+              <div className="mt-2 grid grid-cols-2 gap-2.5 border-t border-slate-100 pt-3 dark:border-slate-800">
+                <div className="rounded-lg bg-teal-50/80 px-3 py-2 dark:bg-teal-950/40">
+                  <p className="text-[11px] font-medium text-teal-800 dark:text-teal-300">
+                    Collected ({kpis.paidCount})
+                  </p>
+                  <p className="mt-0.5 text-sm font-bold text-teal-700 font-mono-tabular dark:text-teal-200">
+                    {formatBdtCompact(kpis.totalCollected)} BDT
+                  </p>
+                </div>
+                <div className="rounded-lg bg-rose-50/80 px-3 py-2 dark:bg-rose-950/40">
+                  <p className="text-[11px] font-medium text-rose-800 dark:text-rose-300">
+                    Outstanding ({kpis.unpaidCount})
+                  </p>
+                  <p className="mt-0.5 text-sm font-bold text-rose-700 font-mono-tabular dark:text-rose-200">
+                    {formatBdtCompact(kpis.outstandingBalance)} BDT
+                  </p>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 gap-4 xl:grid-cols-12">
+            {/* Department-wise Dues */}
+            <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs xl:col-span-6 dark:border-slate-800 dark:bg-slate-900">
+              <div className="mb-4">
+                <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                  Department-wise Dues Breakdown
+                </h3>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  Stacked collected vs outstanding BDT across FSIT departments
+                </p>
+              </div>
+              <div className="h-64 w-full">
+                <ResponsiveContainer width="100%" height="100%">
+                  <BarChart
+                    data={deptSeries}
+                    margin={{ top: 6, right: 16, left: 0, bottom: 0 }}
+                  >
+                    <CartesianGrid strokeDasharray="3 3" stroke={gridColor} vertical={false} />
+                    <XAxis
+                      dataKey="dept"
+                      tick={{ fill: tickColor, fontSize: 12 }}
+                      axisLine={{ stroke: gridColor }}
+                      tickLine={false}
+                    />
+                    <YAxis
+                      tickFormatter={(v) => formatBdtCompact(Number(v))}
+                      tick={{ fill: tickColor, fontSize: 11 }}
+                      axisLine={false}
+                      tickLine={false}
+                      width={52}
+                    />
+                    <Tooltip
+                      contentStyle={tooltipStyle}
+                      formatter={(value: unknown, name: unknown) => [
+                        `BDT ${formatBdtFull(Number(value) || 0)}`,
+                        String(name),
+                      ]}
+                    />
+                    <Legend wrapperStyle={{ fontSize: '12px' }} />
+                    <Bar
+                      dataKey="collected"
+                      name="Collected"
+                      stackId="dept"
+                      fill="#14b8a6"
+                      radius={[0, 0, 0, 0]}
+                      maxBarSize={44}
+                    />
+                    <Bar
+                      dataKey="outstanding"
+                      name="Outstanding"
+                      stackId="dept"
+                      fill="#8b5cf6"
+                      radius={[6, 6, 0, 0]}
+                      maxBarSize={44}
+                    />
+                  </BarChart>
+                </ResponsiveContainer>
+              </div>
+            </div>
+
+            {/* Secondary Trend Chart (Year-wise in overall/semester, Semester-wise in year) */}
+            <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs xl:col-span-6 dark:border-slate-800 dark:bg-slate-900">
+              <div className="mb-4">
+                <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                  {scope === 'year'
+                    ? 'Semester-wise Collection Comparison'
+                    : 'Year-wise Dues & Collection Trends'}
+                </h3>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  {scope === 'year'
+                    ? 'Drill-down across every semester inside the filtered academic year(s)'
+                    : 'Aggregated academic year totals combining Spring, Summer, and Fall'}
+                </p>
+              </div>
+              <div className="h-64 w-full">
+                <ResponsiveContainer width="100%" height="100%">
+                  {scope === 'year' ? (
+                    <BarChart
+                      data={semesterSeries}
+                      margin={{ top: 6, right: 16, left: 0, bottom: 0 }}
+                    >
+                      <CartesianGrid strokeDasharray="3 3" stroke={gridColor} vertical={false} />
+                      <XAxis
+                        dataKey="shortLabel"
+                        tick={{ fill: tickColor, fontSize: 11 }}
+                        axisLine={{ stroke: gridColor }}
+                        tickLine={false}
+                      />
+                      <YAxis
+                        tickFormatter={(v) => formatBdtCompact(Number(v))}
+                        tick={{ fill: tickColor, fontSize: 11 }}
+                        axisLine={false}
+                        tickLine={false}
+                        width={52}
+                      />
+                      <Tooltip
+                        contentStyle={tooltipStyle}
+                        formatter={(value: unknown, name: unknown) => [
+                          `BDT ${formatBdtFull(Number(value) || 0)}`,
+                          String(name),
+                        ]}
+                      />
+                      <Legend wrapperStyle={{ fontSize: '12px' }} />
+                      <Bar dataKey="collected" name="Collected" fill="#0d9488" radius={[6, 6, 0, 0]} maxBarSize={40} />
+                      <Bar dataKey="outstanding" name="Outstanding" fill="#3b82f6" radius={[6, 6, 0, 0]} maxBarSize={40} />
+                    </BarChart>
+                  ) : (
+                    <ComposedChart
+                      data={yearSeries}
+                      margin={{ top: 6, right: 16, left: 0, bottom: 0 }}
+                    >
+                      <defs>
+                        <linearGradient id="secYearGrad" x1="0" y1="0" x2="0" y2="1">
+                          <stop offset="5%" stopColor="#3b82f6" stopOpacity={0.25} />
+                          <stop offset="95%" stopColor="#3b82f6" stopOpacity={0.02} />
+                        </linearGradient>
+                      </defs>
+                      <CartesianGrid strokeDasharray="3 3" stroke={gridColor} vertical={false} />
+                      <XAxis
+                        dataKey="year"
+                        tick={{ fill: tickColor, fontSize: 12 }}
+                        axisLine={{ stroke: gridColor }}
+                        tickLine={false}
+                      />
+                      <YAxis
+                        tickFormatter={(v) => formatBdtCompact(Number(v))}
+                        tick={{ fill: tickColor, fontSize: 11 }}
+                        axisLine={false}
+                        tickLine={false}
+                        width={52}
+                      />
+                      <Tooltip
+                        contentStyle={tooltipStyle}
+                        formatter={(value: unknown, name: unknown) => [
+                          `BDT ${formatBdtFull(Number(value) || 0)}`,
+                          String(name),
+                        ]}
+                      />
+                      <Legend wrapperStyle={{ fontSize: '12px' }} />
+                      <Area
+                        type="monotone"
+                        dataKey="totalDue"
+                        name="Total Due"
+                        stroke="#3b82f6"
+                        strokeWidth={2.5}
+                        fill="url(#secYearGrad)"
+                      />
+                      <Bar
+                        dataKey="collected"
+                        name="Collected"
+                        fill="#0d9488"
+                        radius={[6, 6, 0, 0]}
+                        maxBarSize={38}
+                      />
+                    </ComposedChart>
+                  )}
+                </ResponsiveContainer>
+              </div>
+            </div>
+          </div>
+
+          {/* Breakdown Table + Top Students Table */}
+          <div className="grid grid-cols-1 gap-4 xl:grid-cols-12">
+            <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xs xl:col-span-7 dark:border-slate-800 dark:bg-slate-900">
+              <div className="border-b border-slate-200 px-5 py-3.5 dark:border-slate-800">
+                <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                  {scope === 'year' ? 'Academic Year Summary' : 'Semester Breakdown'}
+                </h3>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  Click a row to filter dashboard metrics to that {scope === 'year' ? 'year' : 'semester'}
+                </p>
+              </div>
+              <div className="overflow-x-auto">
+                {scope === 'year' ? (
+                  <table className="w-full border-collapse text-left text-xs">
+                    <thead>
+                      <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-semibold text-slate-600 dark:border-slate-800 dark:bg-slate-800/60 dark:text-slate-300">
+                        <th className="px-4 py-2.5">Academic Year</th>
+                        <th className="px-3 py-2.5 text-right">Apps</th>
+                        <th className="px-3 py-2.5 text-right">Spring / Sum / Fall</th>
+                        <th className="px-3 py-2.5 text-right">Total Due</th>
+                        <th className="px-3 py-2.5 text-right">Collected</th>
+                        <th className="px-4 py-2.5 text-right">Outstanding</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+                      {yearSeries.map((y) => (
+                        <tr
+                          key={y.year}
+                          onClick={() => setSelectedYear(y.year === selectedYear ? 'All' : y.year)}
+                          className="cursor-pointer transition-colors hover:bg-indigo-50/70 dark:hover:bg-slate-800/60"
+                        >
+                          <td className="px-4 py-2.5 font-bold text-slate-900 font-mono-tabular dark:text-slate-100">
+                            {y.year}
+                          </td>
+                          <td className="px-3 py-2.5 text-right font-mono-tabular text-slate-700 dark:text-slate-300">
+                            {y.applications}
+                          </td>
+                          <td className="px-3 py-2.5 text-right font-mono-tabular text-slate-500 dark:text-slate-400">
+                            {y.springCount} / {y.summerCount} / {y.fallCount}
+                          </td>
+                          <td className="px-3 py-2.5 text-right font-mono-tabular font-medium text-slate-900 dark:text-slate-100">
+                            {formatBdtFull(y.totalDue)}
+                          </td>
+                          <td className="px-3 py-2.5 text-right font-mono-tabular font-semibold text-teal-700 dark:text-teal-400">
+                            {formatBdtFull(y.collected)}
+                          </td>
+                          <td className="px-4 py-2.5 text-right font-mono-tabular font-semibold text-rose-600 dark:text-rose-400">
+                            {formatBdtFull(y.outstanding)}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                ) : (
+                  <table className="w-full border-collapse text-left text-xs">
+                    <thead>
+                      <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-semibold text-slate-600 dark:border-slate-800 dark:bg-slate-800/60 dark:text-slate-300">
+                        <th className="px-4 py-2.5">Semester</th>
+                        <th className="px-3 py-2.5">Term</th>
+                        <th className="px-3 py-2.5 text-right">Apps</th>
+                        <th className="px-3 py-2.5 text-right">Total Due</th>
+                        <th className="px-3 py-2.5 text-right">Collected</th>
+                        <th className="px-4 py-2.5 text-right">Rate</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+                      {semesterSeries.map((s) => (
+                        <tr
+                          key={s.semester}
+                          onClick={() =>
+                            setSelectedSemester(s.semester === selectedSemester ? 'All' : s.semester)
+                          }
+                          className="cursor-pointer transition-colors hover:bg-indigo-50/70 dark:hover:bg-slate-800/60"
+                        >
+                          <td className="px-4 py-2.5 font-semibold text-slate-900 dark:text-slate-100">
+                            {s.semester}
+                          </td>
+                          <td className="px-3 py-2.5 text-slate-600 dark:text-slate-400">
+                            {s.term} {s.year !== 'Other' ? s.year : ''}
+                          </td>
+                          <td className="px-3 py-2.5 text-right font-mono-tabular text-slate-700 dark:text-slate-300">
+                            {s.applications}
+                          </td>
+                          <td className="px-3 py-2.5 text-right font-mono-tabular font-medium text-slate-900 dark:text-slate-100">
+                            {formatBdtFull(s.totalDue)}
+                          </td>
+                          <td className="px-3 py-2.5 text-right font-mono-tabular font-semibold text-teal-700 dark:text-teal-400">
+                            {formatBdtFull(s.collected)}
+                          </td>
+                          <td className="px-4 py-2.5 text-right font-mono-tabular font-semibold text-indigo-700 dark:text-indigo-400">
+                            {s.collectionRate}%
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                )}
+              </div>
+            </div>
+
+            {/* Students with Highest Outstanding Due (Clickable IDs!) */}
+            <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xs xl:col-span-5 dark:border-slate-800 dark:bg-slate-900">
+              <div className="border-b border-slate-200 px-5 py-3.5 dark:border-slate-800">
+                <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                  Student Dues Snapshot
+                </h3>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  Click any Student ID to view complete cross-semester due history
+                </p>
+              </div>
+              <ul className="divide-y divide-slate-200 dark:divide-slate-800">
+                {topOutstandingStudents.map((s) => (
+                  <li
+                    key={s.studentId}
+                    className="flex items-center justify-between gap-3 px-5 py-3 transition-colors hover:bg-slate-50 dark:hover:bg-slate-800/40"
+                  >
+                    <div className="min-w-0">
+                      <button
+                        type="button"
+                        onClick={() => onOpenStudent(s.studentId)}
+                        className="font-mono-tabular text-sm font-bold text-blue-700 underline-offset-2 hover:underline dark:text-blue-400"
+                      >
+                        {s.studentId}
+                      </button>
+                      <p className="truncate text-[11px] text-slate-500 dark:text-slate-400">
+                        {s.dept} · {s.totalApplications} app{s.totalApplications === 1 ? '' : 's'} ·{' '}
+                        {s.overdueCount > 0 ? (
+                          <span className="font-semibold text-rose-600 dark:text-rose-400">
+                            {s.overdueCount} overdue
+                          </span>
+                        ) : (
+                          `${s.approvedCount}/${s.totalApplications} approved`
+                        )}
+                      </p>
+                    </div>
+                    <div className="shrink-0 text-right">
+                      <p className="font-mono-tabular text-xs font-bold text-slate-900 dark:text-slate-100">
+                        {formatBdtFull(s.outstandingBalance)} BDT
+                      </p>
+                      <p className="text-[10px] text-slate-500 dark:text-slate-400">
+                        {s.outstandingBalance === 0
+                          ? 'Cleared'
+                          : `${s.paymentRate}% paid`}
+                      </p>
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          </div>
+
+          {/* Overdue attention strip when any overdue records exist */}
+          {kpis.overdueCount > 0 && (
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-rose-200 bg-rose-50/80 px-5 py-3.5 dark:border-rose-900/60 dark:bg-rose-950/35">
+              <div className="flex items-center gap-3 text-xs text-rose-900 dark:text-rose-200">
+                <CalendarClock className="h-5 w-5 shrink-0 text-rose-600 dark:text-rose-400" />
+                <span>
+                  <strong>{kpis.overdueCount}</strong> overdue payment
+                  {kpis.overdueCount === 1 ? '' : 's'} totaling{' '}
+                  <strong className="font-mono-tabular">
+                    {formatBdtFull(kpis.overdueAmount)} BDT
+                  </strong>{' '}
+                  in the current filter:{' '}
+                  {filteredRecords
+                    .filter((r) => isRecordOverdue(r, todayIso))
+                    .slice(0, 4)
+                    .map((r, i) => (
+                      <span key={r.id}>
+                        {i > 0 ? ', ' : ''}
+                        <button
+                          type="button"
+                          onClick={() => onOpenStudent(r.studentId)}
+                          className="font-mono-tabular font-semibold underline hover:text-rose-700 dark:hover:text-rose-100"
+                        >
+                          {r.studentId}
+                        </button>
+                      </span>
+                    ))}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={onOpenRecords}
+                className="rounded-lg bg-rose-600 px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-rose-700 whitespace-nowrap"
+              >
+                Review Overdue
+              </button>
+            </div>
+          )}
+        </>
+      )}
+    </div>
+  );
+}
+
+type AccentKey = 'blue' | 'indigo' | 'violet' | 'teal' | 'rose' | 'amber' | 'emerald' | 'red';
+
+const ACCENT_STYLES: Record<
+  AccentKey,
+  {
+    iconBg: string;
+    valueText: string;
+    borderHover: string;
+    bar: string;
+  }
+> = {
+  blue: {
+    iconBg: 'bg-blue-500/12 text-blue-600 dark:bg-blue-500/20 dark:text-blue-300',
+    valueText: 'text-slate-900 dark:text-white',
+    borderHover: 'hover:border-blue-300 dark:hover:border-blue-700',
+    bar: 'from-blue-500 to-sky-400',
+  },
+  indigo: {
+    iconBg: 'bg-indigo-500/12 text-indigo-600 dark:bg-indigo-500/20 dark:text-indigo-300',
+    valueText: 'text-slate-900 dark:text-white',
+    borderHover: 'hover:border-indigo-300 dark:hover:border-indigo-700',
+    bar: 'from-indigo-500 to-blue-400',
+  },
+  violet: {
+    iconBg: 'bg-violet-500/12 text-violet-600 dark:bg-violet-500/20 dark:text-violet-300',
+    valueText: 'text-violet-700 dark:text-violet-300',
+    borderHover: 'hover:border-violet-300 dark:hover:border-violet-700',
+    bar: 'from-violet-500 to-indigo-400',
+  },
+  teal: {
+    iconBg: 'bg-teal-500/12 text-teal-600 dark:bg-teal-500/20 dark:text-teal-300',
+    valueText: 'text-teal-700 dark:text-teal-300',
+    borderHover: 'hover:border-teal-300 dark:hover:border-teal-700',
+    bar: 'from-teal-500 to-emerald-400',
+  },
+  rose: {
+    iconBg: 'bg-rose-500/12 text-rose-600 dark:bg-rose-500/20 dark:text-rose-300',
+    valueText: 'text-rose-700 dark:text-rose-300',
+    borderHover: 'hover:border-rose-300 dark:hover:border-rose-700',
+    bar: 'from-rose-500 to-pink-400',
+  },
+  amber: {
+    iconBg: 'bg-amber-500/12 text-amber-600 dark:bg-amber-500/20 dark:text-amber-300',
+    valueText: 'text-amber-700 dark:text-amber-300',
+    borderHover: 'hover:border-amber-300 dark:hover:border-amber-700',
+    bar: 'from-amber-500 to-orange-400',
+  },
+  emerald: {
+    iconBg: 'bg-emerald-500/12 text-emerald-600 dark:bg-emerald-500/20 dark:text-emerald-300',
+    valueText: 'text-emerald-700 dark:text-emerald-300',
+    borderHover: 'hover:border-emerald-300 dark:hover:border-emerald-700',
+    bar: 'from-emerald-500 to-teal-400',
+  },
+  red: {
+    iconBg: 'bg-red-500/12 text-red-600 dark:bg-red-500/20 dark:text-red-300',
+    valueText: 'text-red-700 dark:text-red-300',
+    borderHover: 'hover:border-red-300 dark:hover:border-red-700',
+    bar: 'from-red-500 to-rose-400',
+  },
+};
+
+function KpiCard({
+  label,
+  value,
+  sub,
+  icon,
+  accent,
+}: {
+  label: string;
+  value: string;
+  sub: string;
+  icon: React.ReactNode;
+  accent: AccentKey;
+}) {
+  const s = ACCENT_STYLES[accent];
+  return (
+    <div
+      className={`group relative overflow-hidden rounded-2xl border border-slate-200 bg-white p-4 shadow-xs transition-all duration-200 hover:-translate-y-0.5 hover:shadow-md dark:border-slate-800 dark:bg-slate-900 ${s.borderHover}`}
+    >
+      <div className={`h-1 w-full bg-gradient-to-r ${s.bar} absolute inset-x-0 top-0 opacity-85`} />
+      <div className="flex items-start justify-between gap-3 pt-1">
+        <div className="min-w-0">
+          <p className="text-xs font-medium text-slate-500 dark:text-slate-400">{label}</p>
+          <p className={`mt-1.5 text-2xl font-bold tracking-tight font-mono-tabular ${s.valueText}`}>
+            {value}
+          </p>
+          <p className="mt-1 truncate text-[11px] text-slate-500 dark:text-slate-400">{sub}</p>
+        </div>
+        <div className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl ${s.iconBg}`}>
+          {icon}
+        </div>
+      </div>
+    </div>
+  );
+}
