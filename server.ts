@@ -2225,6 +2225,69 @@ async function startServer() {
       return;
     }
 
+    const rawCommitments = Array.isArray(body.commitmentDates) ? body.commitmentDates : [];
+    if (rawCommitments.length > 10) {
+      res.status(400).json({ error: 'You can add up to 10 commitment dates.' });
+      return;
+    }
+
+    const commitmentEntries: Array<{
+      id: string;
+      date: string;
+      amount?: string;
+      note?: string;
+      addedAt?: string;
+      addedBy?: string;
+    }> = [];
+    const nowIso = new Date().toISOString();
+
+    for (let i = 0; i < rawCommitments.length; i += 1) {
+      const item = rawCommitments[i] as Record<string, unknown>;
+      const cDate = clean(item?.date);
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(cDate)) {
+        res
+          .status(400)
+          .json({ error: `Enter a valid date for payment date #${i + 1}.` });
+        return;
+      }
+      const cRawAmt = clean(item?.amount).replace(/,/g, '');
+      let cNormAmt: string | undefined;
+      if (cRawAmt) {
+        const parsedAmt = Number(cRawAmt);
+        if (!Number.isFinite(parsedAmt) || parsedAmt < 0 || parsedAmt > 100000000) {
+          res.status(400).json({
+            error: `Amount for payment date #${i + 1} must be a valid non-negative number.`,
+          });
+          return;
+        }
+        cNormAmt = String(Math.round(parsedAmt * 100) / 100);
+      }
+      const cNote = clean(item?.note).slice(0, 160);
+      commitmentEntries.push({
+        id: `cmt_${Date.now()}_${i}`,
+        date: cDate,
+        ...(cNormAmt ? { amount: cNormAmt } : {}),
+        ...(cNote ? { note: cNote } : {}),
+        addedAt: nowIso,
+        addedBy: email,
+      });
+    }
+
+    if (commitmentEntries.length > 0 && !commitmentEntries.some((c) => c.date === dueDate)) {
+      commitmentEntries.unshift({
+        id: `cmt_${Date.now()}_init`,
+        date: dueDate,
+        note: 'Initial commitment',
+        addedAt: nowIso,
+        addedBy: email,
+      });
+    }
+    commitmentEntries.sort((a, b) => a.date.localeCompare(b.date));
+    const effectiveDueDate =
+      commitmentEntries.length > 0
+        ? commitmentEntries[commitmentEntries.length - 1].date
+        : dueDate;
+
     let savedPdf: { fileId: string; fileName: string; fileSize: number } | null = null;
     if (typeof body.applicationPdfBase64 !== 'string' || !body.applicationPdfBase64.trim()) {
       res.status(400).json({
@@ -2298,7 +2361,8 @@ async function startServer() {
           phone,
           guardian,
           due,
-          dueDate,
+          dueDate: effectiveDueDate,
+          ...(commitmentEntries.length > 0 ? { commitmentDates: commitmentEntries } : {}),
           email,
           status: 'Pending',
           approved: '',
@@ -2318,6 +2382,12 @@ async function startServer() {
           sheetSynced: false,
         };
         store.records.push(record);
+        const commitmentSummary =
+          commitmentEntries.length > 1
+            ? `Commitments (${commitmentEntries.length}): ${commitmentEntries
+                .map((c) => `${c.date}${c.amount ? ` (${c.amount} BDT)` : ''}${c.note ? ` [${c.note}]` : ''}`)
+                .join(', ')}`
+            : `Commitment: ${effectiveDueDate}`;
         appendActivityLog(store, {
           actorEmail: email,
           actorName: `Student ${studentId}`,
@@ -2327,13 +2397,15 @@ async function startServer() {
           action: 'Student Submitted',
           target: studentId,
           dept,
-          details: `Submitted request for ${record.semesterName} (${dept}), Due: ${due} BDT, Commitment: ${dueDate}${savedPdf ? ', PDF attached' : ''}.`,
+          details: `Submitted request for ${record.semesterName} (${dept}), Due: ${due} BDT, ${commitmentSummary}${savedPdf ? ', PDF attached' : ''}.`,
         });
         writeStore(store);
         return {
           ok: true,
           id: studentId,
           date: today,
+          dueDate: effectiveDueDate,
+          commitmentDates: commitmentEntries,
           semesterName: record.semesterName,
           applicationFileName: record.applicationFileName,
           record,
@@ -2356,6 +2428,8 @@ async function startServer() {
         ok: true,
         id: result.id,
         date: result.date,
+        dueDate: result.dueDate,
+        ...(result.commitmentDates.length > 0 ? { commitmentDates: result.commitmentDates } : {}),
         semesterName: result.semesterName,
         applicationFileName: result.applicationFileName,
         backedUpToSheet,
