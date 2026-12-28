@@ -16,9 +16,9 @@
       "status": "Approved",
       "approved": "12/04/2026 16:00:00",
       "pay": "Due",
-      "remind": "",
+      "remind": "2026-12-28",
       "semesterName": "Spring 2026 [Final Exam]",
-      "sheetSynced": false
+      "sheetSynced": true
     },
     {
       "id": "demo-241-15-101-summer26",
@@ -35,9 +35,9 @@
       "status": "Approved",
       "approved": "18/08/2026 17:10:00",
       "pay": "Due",
-      "remind": "",
+      "remind": "2026-12-28",
       "semesterName": "Summer 2026 [Final Exam]",
-      "sheetSynced": false
+      "sheetSynced": true
     },
     {
       "id": "demo-241-15-101-fall26",
@@ -92,9 +92,9 @@
       "status": "Approved",
       "approved": "22/08/2026 16:40:00",
       "pay": "Due",
-      "remind": "",
+      "remind": "2026-12-28",
       "semesterName": "Summer 2026 [Final Exam]",
-      "sheetSynced": false
+      "sheetSynced": true
     },
     {
       "id": "demo-242-35-204-fall26",
@@ -133,15 +133,171 @@
       "remind": "",
       "semesterName": "Fall 2026 [Final Exam]",
       "sheetSynced": false
+    },
+    {
+      "id": "demo-142-26-607-spring26",
+      "row": 108,
+      "timestamp": "2026-04-10T08:30:00.000Z",
+      "pdate": "10/04/2026",
+      "studentId": "142-26-607",
+      "dept": "CSE",
+      "phone": "01914323975",
+      "guardian": "01625100293",
+      "due": "65000",
+      "dueDate": "2026-04-28",
+      "email": "sujan607@diu.edu.bd",
+      "status": "Approved",
+      "approved": "10/04/2026 15:40:00",
+      "pay": "Due",
+      "remind": "",
+      "semesterName": "Spring 2026 [Final Exam]",
+      "sheetSynced": false
+    },
+    {
+      "id": "demo-142-26-607-summer26",
+      "row": 109,
+      "timestamp": "2026-08-15T09:45:00.000Z",
+      "pdate": "15/08/2026",
+      "studentId": "142-26-607",
+      "dept": "CSE",
+      "phone": "01914323975",
+      "guardian": "01625100293",
+      "due": "45000",
+      "dueDate": "2026-09-02",
+      "email": "sujan607@diu.edu.bd",
+      "status": "Approved",
+      "approved": "15/08/2026 16:25:00",
+      "pay": "Due",
+      "remind": "",
+      "semesterName": "Summer 2026 [Final Exam]",
+      "sheetSynced": false
+    },
+    {
+      "id": "demo-142-26-607-fall26",
+      "row": 110,
+      "timestamp": "2026-12-18T10:15:00.000Z",
+      "pdate": "18/12/2026",
+      "studentId": "142-26-607",
+      "dept": "CSE",
+      "phone": "01914323975",
+      "guardian": "01625100293",
+      "due": "50000",
+      "dueDate": "2026-12-26",
+      "email": "sujan607@diu.edu.bd",
+      "status": "Approved",
+      "approved": "18/12/2026 17:05:00",
+      "pay": "Due",
+      "remind": "",
+      "semesterName": "Fall 2026 [Final Exam]",
+      "sheetSynced": false
+    },
+    {
+      "id": "demo-142-26-607-spring27",
+      "row": 111,
+      "timestamp": "2026-12-28T12:15:51.000Z",
+      "pdate": "28/12/2026",
+      "studentId": "142-26-607",
+      "dept": "CSE",
+      "phone": "01914323975",
+      "guardian": "01625100293",
+      "due": "30000",
+      "dueDate": "2026-12-29",
+      "email": "sujan607@diu.edu.bd",
+      "status": "Pending",
+      "approved": "",
+      "pay": "Due",
+      "remind": "",
+      "semesterName": "Spring 2027 (Registration)",
+      "sheetSynced": false
     }
   ],
-  "emails": [],
-  "lastAutoReminderDate": null,
+  "emails": [
+    {
+      "id": "a40cdb80-b480-4d19-ac8d-96aa9eae3d7e",
+      "sentAt": "28/12/2026 18:19:59",
+      "deliveryStatus": "logged",
+      "to": "deanoffice-fsit@daffodilvarsity.edu.bd",
+      "subject": "Exam permission: 3 reminder(s) sent",
+      "body": "Backup Office Email: deanoffice-fsit@daffodilvarsity.edu.bd\nGoogle Sheet: https://docs.google.com/spreadsheets/d/1yXHqBalriycyyW6Ow3WSj-4pWKz0N72ZtbWX6BwWI0k/edit\n\nReminders sent today (2026-12-28) to:\n\n241-15-101 (70000 BDT, due 2026-04-30)\n241-15-101 (20000 BDT, due 2026-09-05)\n242-35-204 (55000 BDT, due 2026-09-12)",
+      "kind": "summary"
+    },
+    {
+      "id": "863a58be-7083-4443-8a3d-e4496f6cae15",
+      "sentAt": "28/12/2026 18:19:59",
+      "deliveryStatus": "logged",
+      "to": "demo.student2@diu.edu.bd",
+      "subject": "Reminder: Outstanding Due Payment (BDT 55,000) - 242-35-204",
+      "body": "Dear Student (ID: 242-35-204),\n\nAssalamualaikum!\n\nThis is to inform you that your Outstanding Due Payment of BDT 55,000 is to be paid by 2026-09-12, as per your submitted commitment.\n\nYou are kindly requested to settle the due amount within the committed date. For any payment-related clarification, please contact the Office of the Dean, FSIT.\n\nYour prompt attention and cooperation are highly appreciated.\n\nBest regards,\nOffice of the Dean, FSIT\nDaffodil International University",
+      "kind": "reminder",
+      "studentId": "242-35-204",
+      "dept": "SWE"
+    },
+    {
+      "id": "ca65be1e-7d86-4101-9595-fc3e9f40ec89",
+      "sentAt": "28/12/2026 18:19:59",
+      "deliveryStatus": "logged",
+      "to": "demo.student1@diu.edu.bd",
+      "subject": "Reminder: Due Payment (BDT 20,000) - 241-15-101",
+      "body": "Dear Student (ID: 241-15-101),\n\nAssalamualaikum!\n\nThis is to inform you that your Due Payment of BDT 20,000 is to be paid by 2026-09-05, as per your submitted commitment.\n\nYou are kindly requested to settle the due amount within the committed date. For any payment-related clarification, please contact the Office of the Dean, FSIT.\n\nYour prompt attention and cooperation are highly appreciated.\n\nBest regards,\nOffice of the Dean, FSIT\nDaffodil International University",
+      "kind": "reminder",
+      "studentId": "241-15-101",
+      "dept": "CSE"
+    },
+    {
+      "id": "8596950e-f58e-43c1-bee0-586d899de4d6",
+      "sentAt": "28/12/2026 18:19:59",
+      "deliveryStatus": "logged",
+      "to": "demo.student1@diu.edu.bd",
+      "subject": "Reminder: Outstanding Due Payment (BDT 70,000) - 241-15-101",
+      "body": "Dear Student (ID: 241-15-101),\n\nAssalamualaikum!\n\nThis is to inform you that your Outstanding Due Payment of BDT 70,000 is to be paid by 2026-04-30, as per your submitted commitment.\n\nYou are kindly requested to settle the due amount within the committed date. For any payment-related clarification, please contact the Office of the Dean, FSIT.\n\nYour prompt attention and cooperation are highly appreciated.\n\nBest regards,\nOffice of the Dean, FSIT\nDaffodil International University",
+      "kind": "reminder",
+      "studentId": "241-15-101",
+      "dept": "CSE"
+    }
+  ],
+  "lastAutoReminderDate": "2026-12-28",
+  "emailTemplate": null,
+  "deletedKeys": [],
+  "portalUsers": [
+    {
+      "id": "super-deanoffice-fsit@daffodilvarsity.edu.bd",
+      "email": "deanoffice-fsit@daffodilvarsity.edu.bd",
+      "name": "Primary Institutional Administrator",
+      "department": "ALL",
+      "role": "super_admin",
+      "status": "Active",
+      "protected": true,
+      "createdAt": "System",
+      "lastLoginAt": null
+    },
+    {
+      "id": "super-mdsujan607@gmail.com",
+      "email": "mdsujan607@gmail.com",
+      "name": "Primary Institutional Administrator",
+      "department": "ALL",
+      "role": "super_admin",
+      "status": "Active",
+      "protected": true,
+      "createdAt": "System",
+      "lastLoginAt": null
+    }
+  ],
+  "activityLogs": [],
   "sheetSettings": {
     "backupEmail": "deanoffice-fsit@daffodilvarsity.edu.bd",
     "spreadsheetId": "1yXHqBalriycyyW6Ow3WSj-4pWKz0N72ZtbWX6BwWI0k",
     "spreadsheetUrl": "https://docs.google.com/spreadsheets/d/1yXHqBalriycyyW6Ow3WSj-4pWKz0N72ZtbWX6BwWI0k/edit",
     "sheetName": "Exam Permission",
-    "lastSyncedAt": null
+    "lastSyncedAt": "28/12/2026 18:20:03",
+    "webhookUrl": "https://script.google.com/macros/s/AKfycbx4dYoTgo19Y1h_96WQp61Q_pa2MOVq8bHOYkbeqyPVve33XHJZThbr-8oL6Y7Jg4LL/exec",
+    "lastWebhookAt": "28/12/2026 18:20:03",
+    "lastWebhookError": null,
+    "driveFolderId": "1VTWIGqx2-YxE-S0YiFyNmD1KPVgdO4uJ",
+    "driveFolderUrl": "https://drive.google.com/drive/folders/1VTWIGqx2-YxE-S0YiFyNmD1KPVgdO4uJ?usp=sharing",
+    "semesterName": "Fall 2026 [Final Exam]",
+    "semesterOptions": [
+      "Fall 2026 [Final Exam]",
+      "Spring 2027 (Registration)"
+    ]
   }
 }
