@@ -249,6 +249,10 @@ export interface SemesterSeriesRow {
   approved: number;
   pending: number;
   collectionRate: number;
+  prevOutstanding: number | null;
+  dueDelta: number | null;
+  dueDeltaPct: number | null;
+  dueChangeDirection: DueChangeDirection;
 }
 
 export function buildSemesterSeries(
@@ -279,6 +283,10 @@ export function buildSemesterSeries(
         approved: 0,
         pending: 0,
         collectionRate: 0,
+        prevOutstanding: null,
+        dueDelta: null,
+        dueDeltaPct: null,
+        dueChangeDirection: 'baseline',
         studentSet: new Set<string>(),
       };
       bucketMap.set(info.raw, bucket);
@@ -298,13 +306,29 @@ export function buildSemesterSeries(
     else if (r.status === 'Pending') bucket.pending += 1;
   }
 
-  return Array.from(bucketMap.values())
+  const ordered = Array.from(bucketMap.values())
     .sort((a, b) => a.sortKey - b.sortKey || a.semester.localeCompare(b.semester))
     .map(({ studentSet, ...rest }) => ({
       ...rest,
       uniqueStudents: studentSet.size,
       collectionRate: rest.totalDue > 0 ? Math.round((rest.collected / rest.totalDue) * 100) : 0,
     }));
+
+  return ordered.map((row, idx) => {
+    if (idx === 0) return row;
+    const prev = ordered[idx - 1].outstanding;
+    const delta = row.outstanding - prev;
+    const deltaPct = prev > 0 ? Math.round((delta / prev) * 100) : null;
+    const dir: DueChangeDirection =
+      delta < 0 ? 'decreased' : delta > 0 ? 'increased' : 'unchanged';
+    return {
+      ...row,
+      prevOutstanding: prev,
+      dueDelta: delta,
+      dueDeltaPct: deltaPct,
+      dueChangeDirection: dir,
+    };
+  });
 }
 
 export interface YearSeriesRow {
@@ -322,6 +346,10 @@ export interface YearSeriesRow {
   summerCount: number;
   fallCount: number;
   collectionRate: number;
+  prevOutstanding: number | null;
+  dueDelta: number | null;
+  dueDeltaPct: number | null;
+  dueChangeDirection: DueChangeDirection;
 }
 
 export function buildYearSeries(
@@ -352,6 +380,10 @@ export function buildYearSeries(
         summerCount: 0,
         fallCount: 0,
         collectionRate: 0,
+        prevOutstanding: null,
+        dueDelta: null,
+        dueDeltaPct: null,
+        dueChangeDirection: 'baseline',
         studentSet: new Set<string>(),
         semesterSet: new Set<string>(),
       };
@@ -376,7 +408,7 @@ export function buildYearSeries(
     else if (info.term === 'Fall') bucket.fallCount += 1;
   }
 
-  return Array.from(bucketMap.values())
+  const ordered = Array.from(bucketMap.values())
     .sort((a, b) => {
       const na = /^\d{4}$/.test(a.year) ? Number(a.year) : 0;
       const nb = /^\d{4}$/.test(b.year) ? Number(b.year) : 0;
@@ -388,6 +420,22 @@ export function buildYearSeries(
       semestersCount: semesterSet.size,
       collectionRate: rest.totalDue > 0 ? Math.round((rest.collected / rest.totalDue) * 100) : 0,
     }));
+
+  return ordered.map((row, idx) => {
+    if (idx === 0) return row;
+    const prev = ordered[idx - 1].outstanding;
+    const delta = row.outstanding - prev;
+    const deltaPct = prev > 0 ? Math.round((delta / prev) * 100) : null;
+    const dir: DueChangeDirection =
+      delta < 0 ? 'decreased' : delta > 0 ? 'increased' : 'unchanged';
+    return {
+      ...row,
+      prevOutstanding: prev,
+      dueDelta: delta,
+      dueDeltaPct: deltaPct,
+      dueChangeDirection: dir,
+    };
+  });
 }
 
 export interface DeptSeriesRow {
@@ -402,13 +450,28 @@ export interface DeptSeriesRow {
   overdueCount: number;
   collectionRate: number;
   commitmentKeptRate: number;
+  sharePct: number;
+  prevOutstanding: number | null;
+  dueDelta: number | null;
+  dueDeltaPct: number | null;
+  dueChangeDirection: DueChangeDirection;
+  latestSemesterLabel: string;
+  prevSemesterLabel: string | null;
 }
 
 export function buildDeptSeries(
   records: PermissionRecord[],
   todayIso: string,
 ): DeptSeriesRow[] {
-  const bucketMap = new Map<string, DeptSeriesRow & { studentSet: Set<string> }>();
+  const bucketMap = new Map<
+    string,
+    DeptSeriesRow & {
+      studentSet: Set<string>;
+      semMap: Map<string, { label: string; sortKey: number; outstanding: number }>;
+    }
+  >();
+
+  let totalAllOutstanding = 0;
 
   for (const r of records) {
     const deptKey = DEPTS.includes(r.dept) ? r.dept : ('CSE' as DeptCode);
@@ -426,12 +489,27 @@ export function buildDeptSeries(
         overdueCount: 0,
         collectionRate: 0,
         commitmentKeptRate: 0,
+        sharePct: 0,
+        prevOutstanding: null,
+        dueDelta: null,
+        dueDeltaPct: null,
+        dueChangeDirection: 'baseline',
+        latestSemesterLabel: '',
+        prevSemesterLabel: null,
         studentSet: new Set<string>(),
+        semMap: new Map(),
       };
       bucketMap.set(deptKey, bucket);
     }
 
     const amt = Math.max(0, parseDueAmountNumber(r.due));
+    const semInfo = parseSemesterInfo(r.semesterName, r.pdate, r.dueDate);
+    let semEntry = bucket.semMap.get(semInfo.raw);
+    if (!semEntry) {
+      semEntry = { label: semInfo.shortLabel, sortKey: semInfo.sortKey, outstanding: 0 };
+      bucket.semMap.set(semInfo.raw, semEntry);
+    }
+
     bucket.applications += 1;
     const sid = normalizeStudentId(r.studentId);
     if (sid) bucket.studentSet.add(sid);
@@ -442,19 +520,48 @@ export function buildDeptSeries(
     } else {
       bucket.unpaidCount += 1;
       bucket.outstanding += amt;
+      semEntry.outstanding += amt;
+      totalAllOutstanding += amt;
       if (isRecordOverdue(r, todayIso)) bucket.overdueCount += 1;
     }
   }
 
   return Array.from(bucketMap.values())
     .sort((a, b) => b.outstanding - a.outstanding || b.totalDue - a.totalDue || b.applications - a.applications)
-    .map(({ studentSet, ...rest }) => ({
-      ...rest,
-      uniqueStudents: studentSet.size,
-      collectionRate: rest.totalDue > 0 ? Math.round((rest.collected / rest.totalDue) * 100) : 0,
-      commitmentKeptRate:
-        rest.applications > 0 ? Math.round((rest.paidCount / rest.applications) * 100) : 0,
-    }));
+    .map(({ studentSet, semMap, ...rest }) => {
+      const sems = Array.from(semMap.values()).sort((a, b) => a.sortKey - b.sortKey);
+      const lastSem = sems[sems.length - 1];
+      const prevSem = sems.length >= 2 ? sems[sems.length - 2] : null;
+      const delta = prevSem && lastSem ? lastSem.outstanding - prevSem.outstanding : null;
+      const deltaPct =
+        prevSem && delta !== null && prevSem.outstanding > 0
+          ? Math.round((delta / prevSem.outstanding) * 100)
+          : null;
+      const dir: DueChangeDirection =
+        delta === null
+          ? 'baseline'
+          : delta < 0
+            ? 'decreased'
+            : delta > 0
+              ? 'increased'
+              : 'unchanged';
+
+      return {
+        ...rest,
+        uniqueStudents: studentSet.size,
+        collectionRate: rest.totalDue > 0 ? Math.round((rest.collected / rest.totalDue) * 100) : 0,
+        commitmentKeptRate:
+          rest.applications > 0 ? Math.round((rest.paidCount / rest.applications) * 100) : 0,
+        sharePct:
+          totalAllOutstanding > 0 ? Math.round((rest.outstanding / totalAllOutstanding) * 100) : 0,
+        prevOutstanding: prevSem ? prevSem.outstanding : null,
+        dueDelta: delta,
+        dueDeltaPct: deltaPct,
+        dueChangeDirection: dir,
+        latestSemesterLabel: lastSem?.label || '',
+        prevSemesterLabel: prevSem?.label || null,
+      };
+    });
 }
 
 export type DueChangeDirection = 'baseline' | 'decreased' | 'increased' | 'unchanged';

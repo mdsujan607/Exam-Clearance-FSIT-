@@ -3,11 +3,10 @@ import {
   ResponsiveContainer,
   BarChart,
   Bar,
-  ComposedChart,
-  Area,
   PieChart,
   Pie,
   Cell,
+  LabelList,
   XAxis,
   YAxis,
   CartesianGrid,
@@ -59,10 +58,47 @@ interface AnalyticsDashboardProps {
   todayIso: string;
   isDark: boolean;
   onOpenStudent: (studentId: string) => void;
-  onOpenRecords: () => void;
+  onOpenRecords: (
+    filterMode?: '' | 'Pending' | 'Approved' | 'Rejected' | 'overdue' | 'Paid',
+    term?: 'All' | AcademicTerm,
+    year?: 'All' | string,
+  ) => void;
+  onOpenStudents: () => void;
 }
 
 const PIE_COLORS = ['#0d9488', '#f43f5e']; // teal (paid), rose (outstanding)
+
+function getDueBarColor(dir: 'baseline' | 'decreased' | 'increased' | 'unchanged'): string {
+  if (dir === 'decreased') return '#10b981'; // emerald — due went down
+  if (dir === 'increased') return '#e11d48'; // rose — due went up
+  if (dir === 'unchanged') return '#64748b'; // slate — unchanged
+  return '#4f46e5'; // indigo — baseline
+}
+
+function getDueArrowSuffix(dir: 'baseline' | 'decreased' | 'increased' | 'unchanged'): string {
+  if (dir === 'decreased') return ' ↓';
+  if (dir === 'increased') return ' ↑';
+  return '';
+}
+
+function DueChangeLegend() {
+  return (
+    <div className="flex flex-wrap items-center gap-3 text-[11px] font-medium text-slate-600 dark:text-slate-400">
+      <span className="inline-flex items-center gap-1.5">
+        <span className="h-2.5 w-2.5 rounded-xs bg-indigo-600" />
+        Baseline
+      </span>
+      <span className="inline-flex items-center gap-1.5">
+        <span className="h-2.5 w-2.5 rounded-xs bg-emerald-500" />
+        ↓ Decreased
+      </span>
+      <span className="inline-flex items-center gap-1.5">
+        <span className="h-2.5 w-2.5 rounded-xs bg-rose-600" />
+        ↑ Increased
+      </span>
+    </div>
+  );
+}
 
 export function AnalyticsDashboard({
   scope,
@@ -72,6 +108,7 @@ export function AnalyticsDashboard({
   isDark,
   onOpenStudent,
   onOpenRecords,
+  onOpenStudents,
 }: AnalyticsDashboardProps) {
   const [selectedTerm, setSelectedTerm] = useState<'All' | AcademicTerm>('All');
   const [selectedYear, setSelectedYear] = useState<'All' | string>('All');
@@ -281,6 +318,12 @@ export function AnalyticsDashboard({
     setSelectedYear('All');
     setSelectedSemester('All');
     setSelectedDept('All');
+  }
+
+  function openFilteredRecords(
+    filterMode: '' | 'Pending' | 'Approved' | 'Rejected' | 'overdue' | 'Paid' = '',
+  ) {
+    onOpenRecords(filterMode, selectedTerm, selectedYear);
   }
 
   return (
@@ -513,7 +556,7 @@ export function AnalyticsDashboard({
           )}
           <button
             type="button"
-            onClick={onOpenRecords}
+            onClick={() => openFilteredRecords('')}
             className="inline-flex items-center gap-1 rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-indigo-700 dark:bg-indigo-600 dark:hover:bg-indigo-500"
           >
             Manage Records
@@ -531,13 +574,13 @@ export function AnalyticsDashboard({
             sub={`${kpis.approvalRate}% approved overall`}
             icon={<FileStack className="h-5 w-5" />}
             accent="blue"
-            onClick={onOpenRecords}
+            onClick={() => openFilteredRecords('')}
             action={
               <button
                 type="button"
                 onClick={(e) => {
                   e.stopPropagation();
-                  onOpenRecords();
+                  openFilteredRecords('');
                 }}
                 className="inline-flex items-center gap-1 rounded-lg bg-blue-50 px-2.5 py-1 text-[11px] font-semibold text-blue-700 transition-colors hover:bg-blue-100 dark:bg-blue-950/60 dark:text-blue-300 dark:hover:bg-blue-900/60"
               >
@@ -604,6 +647,21 @@ export function AnalyticsDashboard({
             sub={`Avg ${kpis.uniqueStudents > 0 ? (kpis.totalApplications / kpis.uniqueStudents).toFixed(1) : '0'} applications/student`}
             icon={<Users className="h-5 w-5" />}
             accent="indigo"
+            onClick={onOpenStudents}
+            action={
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onOpenStudents();
+                }}
+                className="inline-flex items-center gap-1 rounded-lg bg-indigo-50 px-2.5 py-1 text-[11px] font-semibold text-indigo-700 transition-colors hover:bg-indigo-100 dark:bg-indigo-950/60 dark:text-indigo-300 dark:hover:bg-indigo-900/60"
+              >
+                <Users className="h-3 w-3" />
+                View Student History
+                <ChevronRight className="h-3 w-3" />
+              </button>
+            }
           />
           <KpiCard
             label="Pending Approvals"
@@ -611,6 +669,21 @@ export function AnalyticsDashboard({
             sub="Awaiting office review"
             icon={<Clock className="h-5 w-5" />}
             accent="amber"
+            onClick={() => openFilteredRecords('Pending')}
+            action={
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  openFilteredRecords('Pending');
+                }}
+                className="inline-flex items-center gap-1 rounded-lg bg-amber-50 px-2.5 py-1 text-[11px] font-semibold text-amber-700 transition-colors hover:bg-amber-100 dark:bg-amber-950/60 dark:text-amber-300 dark:hover:bg-amber-900/60"
+              >
+                <Clock className="h-3 w-3" />
+                Review Pending ({kpis.pendingApprovals})
+                <ChevronRight className="h-3 w-3" />
+              </button>
+            }
           />
           <KpiCard
             label="Approved Applications"
@@ -618,6 +691,21 @@ export function AnalyticsDashboard({
             sub={`${kpis.approvalRate}% of filtered total`}
             icon={<CheckCircle2 className="h-5 w-5" />}
             accent="emerald"
+            onClick={() => openFilteredRecords('Approved')}
+            action={
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  openFilteredRecords('Approved');
+                }}
+                className="inline-flex items-center gap-1 rounded-lg bg-emerald-50 px-2.5 py-1 text-[11px] font-semibold text-emerald-700 transition-colors hover:bg-emerald-100 dark:bg-emerald-950/60 dark:text-emerald-300 dark:hover:bg-emerald-900/60"
+              >
+                <CheckCircle2 className="h-3 w-3" />
+                View Approved ({kpis.approvedApplications})
+                <ChevronRight className="h-3 w-3" />
+              </button>
+            }
           />
           <KpiCard
             label="Overdue Payments"
@@ -625,6 +713,21 @@ export function AnalyticsDashboard({
             sub={`${formatBdtFull(kpis.overdueAmount)} BDT past deadline`}
             icon={<CalendarClock className="h-5 w-5" />}
             accent="red"
+            onClick={() => openFilteredRecords('overdue')}
+            action={
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  openFilteredRecords('overdue');
+                }}
+                className="inline-flex items-center gap-1 rounded-lg bg-red-50 px-2.5 py-1 text-[11px] font-semibold text-red-700 transition-colors hover:bg-red-100 dark:bg-red-950/60 dark:text-red-300 dark:hover:bg-red-900/60"
+              >
+                <CalendarClock className="h-3 w-3" />
+                View Overdue ({kpis.overdueCount})
+                <ChevronRight className="h-3 w-3" />
+              </button>
+            }
           />
         </div>
       </div>
@@ -651,27 +754,27 @@ export function AnalyticsDashboard({
       ) : (
         <>
           <div className="grid grid-cols-1 gap-4 xl:grid-cols-12">
-            {/* Primary chart */}
+            {/* Semester-wise Due Amount Comparison (Ups & Downs) */}
             <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs xl:col-span-8 dark:border-slate-800 dark:bg-slate-900">
-              <div className="mb-4 flex flex-wrap items-start justify-between gap-2">
+              <div className="mb-3 flex flex-wrap items-start justify-between gap-2">
                 <div>
                   <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
-                    Semester-wise Collection vs Outstanding (BDT)
+                    Semester-wise Due Amount Comparison (Ups &amp; Downs)
                   </h3>
                   <p className="text-xs text-slate-500 dark:text-slate-400">
-                    Hover bars for exact BDT amounts and collection ratios
+                    Unpaid due amount (BDT) per semester — bars show whether dues rose or dropped vs the previous semester
                   </p>
                 </div>
-                <span className="inline-flex items-center gap-1 text-xs font-medium text-indigo-600 dark:text-indigo-400">
-                  <TrendingUp className="h-3.5 w-3.5" />
-                  {semesterSeries.length} semester(s)
-                </span>
+                <DueChangeLegend />
               </div>
               <div className="h-72 w-full">
                 <ResponsiveContainer width="100%" height="100%">
                   <BarChart
-                    data={semesterSeries}
-                    margin={{ top: 10, right: 16, left: 0, bottom: 5 }}
+                    data={semesterSeries.map((s) => ({
+                      ...s,
+                      barLabel: `${formatBdtCompact(s.outstanding)}${getDueArrowSuffix(s.dueChangeDirection)}`,
+                    }))}
+                    margin={{ top: 24, right: 16, left: 0, bottom: 5 }}
                   >
                     <CartesianGrid strokeDasharray="3 3" stroke={gridColor} vertical={false} />
                     <XAxis
@@ -688,34 +791,102 @@ export function AnalyticsDashboard({
                       width={54}
                     />
                     <Tooltip
-                      contentStyle={tooltipStyle}
-                      formatter={(value: unknown, name: unknown) => [
-                        `BDT ${formatBdtFull(Number(value) || 0)}`,
-                        String(name),
-                      ]}
-                    />
-                    <Legend wrapperStyle={{ fontSize: '12px' }} />
-                    <Bar
-                      dataKey="collected"
-                      name="Collected (Paid)"
-                      fill="#0d9488"
-                      radius={[6, 6, 0, 0]}
-                      maxBarSize={48}
+                      content={({ active, payload }) => {
+                        if (!active || !payload || !payload.length) return null;
+                        const row = payload[0].payload as (typeof semesterSeries)[number];
+                        return (
+                          <div style={tooltipStyle} className="border p-3 text-xs">
+                            <p className="font-bold text-slate-900 dark:text-white">{row.semester}</p>
+                            <div className="mt-1.5 space-y-1 font-mono-tabular">
+                              <p className="font-bold text-slate-900 dark:text-slate-100">
+                                Due (Unpaid): ৳{formatBdtFull(row.outstanding)}
+                              </p>
+                              <p className="text-slate-600 dark:text-slate-300">
+                                Total Committed: ৳{formatBdtFull(row.totalDue)} · Paid: ৳{formatBdtFull(row.collected)}
+                              </p>
+                              {row.dueChangeDirection === 'decreased' && row.dueDelta !== null && (
+                                <p className="font-bold text-emerald-600 dark:text-emerald-400">
+                                  ↓ Decreased by ৳{formatBdtFull(Math.abs(row.dueDelta))}
+                                  {row.dueDeltaPct !== null ? ` (${row.dueDeltaPct}%)` : ''} vs prev. semester
+                                </p>
+                              )}
+                              {row.dueChangeDirection === 'increased' && row.dueDelta !== null && (
+                                <p className="font-bold text-rose-600 dark:text-rose-400">
+                                  ↑ Increased by ৳{formatBdtFull(Math.abs(row.dueDelta))}
+                                  {row.dueDeltaPct !== null ? ` (+${row.dueDeltaPct}%)` : ''} vs prev. semester
+                                </p>
+                              )}
+                              {row.dueChangeDirection === 'unchanged' && (
+                                <p className="font-medium text-slate-500 dark:text-slate-400">
+                                  No change vs prev. semester
+                                </p>
+                              )}
+                              {row.dueChangeDirection === 'baseline' && (
+                                <p className="font-medium text-indigo-600 dark:text-sky-400">
+                                  Baseline semester
+                                </p>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      }}
                     />
                     <Bar
                       dataKey="outstanding"
-                      name="Outstanding (Due)"
-                      fill="#6366f1"
-                      radius={[6, 6, 0, 0]}
-                      maxBarSize={48}
-                    />
+                      name="Outstanding Due"
+                      radius={[8, 8, 0, 0]}
+                      maxBarSize={56}
+                      isAnimationActive={false}
+                    >
+                      {semesterSeries.map((entry) => (
+                        <Cell
+                          key={entry.semester}
+                          fill={getDueBarColor(entry.dueChangeDirection)}
+                        />
+                      ))}
+                      <LabelList
+                        dataKey="barLabel"
+                        position="top"
+                        style={{ fill: isDark ? '#e2e8f0' : '#0f172a', fontSize: 11, fontWeight: 700 }}
+                      />
+                    </Bar>
                   </BarChart>
                 </ResponsiveContainer>
               </div>
+              {semesterSeries.length >= 2 && (
+                <div className="mt-3 flex flex-wrap gap-2 border-t border-slate-100 pt-3 dark:border-slate-800">
+                  {semesterSeries.slice(1).map((row, idx) => {
+                    const prev = semesterSeries[idx];
+                    const isDown = row.dueChangeDirection === 'decreased';
+                    const isUp = row.dueChangeDirection === 'increased';
+                    return (
+                      <span
+                        key={row.semester}
+                        className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11px] font-medium ${
+                          isDown
+                            ? 'border-emerald-200 bg-emerald-50/70 text-emerald-900 dark:border-emerald-900/60 dark:bg-emerald-950/35 dark:text-emerald-200'
+                            : isUp
+                              ? 'border-rose-200 bg-rose-50/70 text-rose-900 dark:border-rose-900/60 dark:bg-rose-950/35 dark:text-rose-200'
+                              : 'border-slate-200 bg-slate-50 text-slate-700 dark:border-slate-700 dark:bg-slate-800/60 dark:text-slate-300'
+                        }`}
+                      >
+                        <span className="font-semibold">{prev.shortLabel} → {row.shortLabel}</span>
+                        <span className="font-mono-tabular font-bold">
+                          {isDown
+                            ? `↓ -${formatBdtCompact(Math.abs(row.dueDelta || 0))}${row.dueDeltaPct !== null ? ` (${row.dueDeltaPct}%)` : ''}`
+                            : isUp
+                              ? `↑ +${formatBdtCompact(Math.abs(row.dueDelta || 0))}${row.dueDeltaPct !== null ? ` (+${row.dueDeltaPct}%)` : ''}`
+                              : '= 0'}
+                        </span>
+                      </span>
+                    );
+                  })}
+                </div>
+              )}
             </div>
 
-            {/* Paid vs Outstanding Donut */}
-            <div className="flex flex-col rounded-2xl border border-slate-200 bg-white p-5 shadow-xs xl:col-span-4 dark:border-slate-800 dark:bg-slate-900">
+            {/* Paid vs Outstanding Donut (fixed centering/size for Firefox) */}
+            <div className="flex flex-col justify-between rounded-2xl border border-slate-200 bg-white p-5 shadow-xs xl:col-span-4 dark:border-slate-800 dark:bg-slate-900">
               <div>
                 <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
                   Paid vs Outstanding Comparison
@@ -724,8 +895,8 @@ export function AnalyticsDashboard({
                   Financial recovery share in BDT
                 </p>
               </div>
-              <div className="relative mt-2 h-56 flex-1 min-h-[220px]">
-                <ResponsiveContainer width="100%" height="100%">
+              <div className="relative my-2 h-[220px] w-full">
+                <ResponsiveContainer width="100%" height={220}>
                   <PieChart>
                     <Pie
                       data={pieData}
@@ -733,10 +904,11 @@ export function AnalyticsDashboard({
                       nameKey="name"
                       cx="50%"
                       cy="50%"
-                      innerRadius={62}
-                      outerRadius={88}
+                      innerRadius={64}
+                      outerRadius={90}
                       paddingAngle={kpis.totalCollected > 0 && kpis.outstandingBalance > 0 ? 4 : 0}
                       stroke="none"
+                      isAnimationActive={false}
                     >
                       {pieData.map((entry, idx) => (
                         <Cell key={entry.name} fill={PIE_COLORS[idx % PIE_COLORS.length]} />
@@ -782,21 +954,27 @@ export function AnalyticsDashboard({
           </div>
 
           <div className="grid grid-cols-1 gap-4 xl:grid-cols-12">
-            {/* Department-wise Dues */}
+            {/* Department-wise Due Amount Comparison (Ups & Downs) */}
             <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs xl:col-span-6 dark:border-slate-800 dark:bg-slate-900">
-              <div className="mb-4">
-                <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
-                  Department-wise Dues Breakdown
-                </h3>
-                <p className="text-xs text-slate-500 dark:text-slate-400">
-                  Stacked collected vs outstanding BDT across FSIT departments
-                </p>
+              <div className="mb-3 flex flex-wrap items-start justify-between gap-2">
+                <div>
+                  <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                    Department-wise Due Amount Comparison (Ups &amp; Downs)
+                  </h3>
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    Unpaid due (BDT) per department — color shows latest vs previous semester trend
+                  </p>
+                </div>
+                <DueChangeLegend />
               </div>
               <div className="h-64 w-full">
                 <ResponsiveContainer width="100%" height="100%">
                   <BarChart
-                    data={deptSeries}
-                    margin={{ top: 6, right: 16, left: 0, bottom: 0 }}
+                    data={deptSeries.map((d) => ({
+                      ...d,
+                      barLabel: `${formatBdtCompact(d.outstanding)}${getDueArrowSuffix(d.dueChangeDirection)}`,
+                    }))}
+                    margin={{ top: 24, right: 16, left: 0, bottom: 0 }}
                   >
                     <CartesianGrid strokeDasharray="3 3" stroke={gridColor} vertical={false} />
                     <XAxis
@@ -813,56 +991,120 @@ export function AnalyticsDashboard({
                       width={52}
                     />
                     <Tooltip
-                      contentStyle={tooltipStyle}
-                      formatter={(value: unknown, name: unknown) => [
-                        `BDT ${formatBdtFull(Number(value) || 0)}`,
-                        String(name),
-                      ]}
-                    />
-                    <Legend wrapperStyle={{ fontSize: '12px' }} />
-                    <Bar
-                      dataKey="collected"
-                      name="Collected"
-                      stackId="dept"
-                      fill="#14b8a6"
-                      radius={[0, 0, 0, 0]}
-                      maxBarSize={44}
+                      content={({ active, payload }) => {
+                        if (!active || !payload || !payload.length) return null;
+                        const row = payload[0].payload as (typeof deptSeries)[number];
+                        return (
+                          <div style={tooltipStyle} className="border p-3 text-xs">
+                            <p className="font-bold text-slate-900 dark:text-white">
+                              {row.dept} — {DEPT_FULL_NAMES[row.dept]}
+                            </p>
+                            <div className="mt-1.5 space-y-1 font-mono-tabular">
+                              <p className="font-bold text-slate-900 dark:text-slate-100">
+                                Due (Unpaid): ৳{formatBdtFull(row.outstanding)} ({row.sharePct}% share)
+                              </p>
+                              <p className="text-slate-600 dark:text-slate-300">
+                                Total Committed: ৳{formatBdtFull(row.totalDue)} · Paid: ৳{formatBdtFull(row.collected)}
+                              </p>
+                              {row.dueChangeDirection === 'decreased' && row.dueDelta !== null && (
+                                <p className="font-bold text-emerald-600 dark:text-emerald-400">
+                                  ↓ Decreased by ৳{formatBdtFull(Math.abs(row.dueDelta))}
+                                  {row.dueDeltaPct !== null ? ` (${row.dueDeltaPct}%)` : ''} ({row.prevSemesterLabel} → {row.latestSemesterLabel})
+                                </p>
+                              )}
+                              {row.dueChangeDirection === 'increased' && row.dueDelta !== null && (
+                                <p className="font-bold text-rose-600 dark:text-rose-400">
+                                  ↑ Increased by ৳{formatBdtFull(Math.abs(row.dueDelta))}
+                                  {row.dueDeltaPct !== null ? ` (+${row.dueDeltaPct}%)` : ''} ({row.prevSemesterLabel} → {row.latestSemesterLabel})
+                                </p>
+                              )}
+                              {row.dueChangeDirection === 'unchanged' && (
+                                <p className="font-medium text-slate-500 dark:text-slate-400">
+                                  No change ({row.prevSemesterLabel} → {row.latestSemesterLabel})
+                                </p>
+                              )}
+                              {row.dueChangeDirection === 'baseline' && (
+                                <p className="font-medium text-indigo-600 dark:text-sky-400">
+                                  Single semester recorded ({row.latestSemesterLabel})
+                                </p>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      }}
                     />
                     <Bar
                       dataKey="outstanding"
-                      name="Outstanding"
-                      stackId="dept"
-                      fill="#8b5cf6"
-                      radius={[6, 6, 0, 0]}
-                      maxBarSize={44}
-                    />
+                      name="Outstanding Due"
+                      radius={[8, 8, 0, 0]}
+                      maxBarSize={48}
+                      isAnimationActive={false}
+                    >
+                      {deptSeries.map((entry) => (
+                        <Cell
+                          key={entry.dept}
+                          fill={getDueBarColor(entry.dueChangeDirection)}
+                        />
+                      ))}
+                      <LabelList
+                        dataKey="barLabel"
+                        position="top"
+                        style={{ fill: isDark ? '#e2e8f0' : '#0f172a', fontSize: 11, fontWeight: 700 }}
+                      />
+                    </Bar>
                   </BarChart>
                 </ResponsiveContainer>
               </div>
+              <div className="mt-3 flex flex-wrap gap-2 border-t border-slate-100 pt-3 dark:border-slate-800">
+                {deptSeries.map((d) => {
+                  const isDown = d.dueChangeDirection === 'decreased';
+                  const isUp = d.dueChangeDirection === 'increased';
+                  return (
+                    <button
+                      key={d.dept}
+                      type="button"
+                      onClick={() => setSelectedDept(selectedDept === d.dept ? 'All' : d.dept)}
+                      className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11px] font-medium transition-colors ${
+                        isDown
+                          ? 'border-emerald-200 bg-emerald-50/70 text-emerald-900 hover:bg-emerald-100 dark:border-emerald-900/60 dark:bg-emerald-950/35 dark:text-emerald-200'
+                          : isUp
+                            ? 'border-rose-200 bg-rose-50/70 text-rose-900 hover:bg-rose-100 dark:border-rose-900/60 dark:bg-rose-950/35 dark:text-rose-200'
+                            : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800/60 dark:text-slate-300'
+                      }`}
+                    >
+                      <span className="font-bold">{d.dept}</span>
+                      <span className="font-mono-tabular">
+                        {formatBdtCompact(d.outstanding)}
+                        {isDown && d.dueDeltaPct !== null ? ` ↓ ${d.dueDeltaPct}%` : isUp && d.dueDeltaPct !== null ? ` ↑ +${d.dueDeltaPct}%` : isDown ? ' ↓' : isUp ? ' ↑' : ''}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
             </div>
 
-            {/* Year-wise Dues & Collection Trends */}
+            {/* Year-wise Due Amount Comparison (Ups & Downs) */}
             <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs xl:col-span-6 dark:border-slate-800 dark:bg-slate-900">
-              <div className="mb-4">
-                <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
-                  Year-wise Dues &amp; Collection Trends
-                </h3>
-                <p className="text-xs text-slate-500 dark:text-slate-400">
-                  Aggregated academic year totals combining Spring, Summer, and Fall
-                </p>
+              <div className="mb-3 flex flex-wrap items-start justify-between gap-2">
+                <div>
+                  <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                    Year-wise Due Amount Comparison (Ups &amp; Downs)
+                  </h3>
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    Unpaid due (BDT) by academic year — bars highlight year-over-year rise or drop
+                  </p>
+                </div>
+                <DueChangeLegend />
               </div>
               <div className="h-64 w-full">
                 <ResponsiveContainer width="100%" height="100%">
-                  <ComposedChart
-                    data={yearSeries}
-                    margin={{ top: 6, right: 16, left: 0, bottom: 0 }}
+                  <BarChart
+                    data={yearSeries.map((y) => ({
+                      ...y,
+                      barLabel: `${formatBdtCompact(y.outstanding)}${getDueArrowSuffix(y.dueChangeDirection)}`,
+                    }))}
+                    margin={{ top: 24, right: 16, left: 0, bottom: 0 }}
                   >
-                    <defs>
-                      <linearGradient id="secYearGrad" x1="0" y1="0" x2="0" y2="1">
-                        <stop offset="5%" stopColor="#3b82f6" stopOpacity={0.25} />
-                        <stop offset="95%" stopColor="#3b82f6" stopOpacity={0.02} />
-                      </linearGradient>
-                    </defs>
                     <CartesianGrid strokeDasharray="3 3" stroke={gridColor} vertical={false} />
                     <XAxis
                       dataKey="year"
@@ -878,31 +1120,100 @@ export function AnalyticsDashboard({
                       width={52}
                     />
                     <Tooltip
-                      contentStyle={tooltipStyle}
-                      formatter={(value: unknown, name: unknown) => [
-                        `BDT ${formatBdtFull(Number(value) || 0)}`,
-                        String(name),
-                      ]}
-                    />
-                    <Legend wrapperStyle={{ fontSize: '12px' }} />
-                    <Area
-                      type="monotone"
-                      dataKey="totalDue"
-                      name="Total Due"
-                      stroke="#3b82f6"
-                      strokeWidth={2.5}
-                      fill="url(#secYearGrad)"
+                      content={({ active, payload }) => {
+                        if (!active || !payload || !payload.length) return null;
+                        const row = payload[0].payload as (typeof yearSeries)[number];
+                        return (
+                          <div style={tooltipStyle} className="border p-3 text-xs">
+                            <p className="font-bold text-slate-900 dark:text-white">
+                              Academic Year {row.year}
+                            </p>
+                            <div className="mt-1.5 space-y-1 font-mono-tabular">
+                              <p className="font-bold text-slate-900 dark:text-slate-100">
+                                Due (Unpaid): ৳{formatBdtFull(row.outstanding)}
+                              </p>
+                              <p className="text-slate-600 dark:text-slate-300">
+                                Total Committed: ৳{formatBdtFull(row.totalDue)} · Paid: ৳{formatBdtFull(row.collected)}
+                              </p>
+                              {row.dueChangeDirection === 'decreased' && row.dueDelta !== null && (
+                                <p className="font-bold text-emerald-600 dark:text-emerald-400">
+                                  ↓ Decreased by ৳{formatBdtFull(Math.abs(row.dueDelta))}
+                                  {row.dueDeltaPct !== null ? ` (${row.dueDeltaPct}%)` : ''} vs prev. year
+                                </p>
+                              )}
+                              {row.dueChangeDirection === 'increased' && row.dueDelta !== null && (
+                                <p className="font-bold text-rose-600 dark:text-rose-400">
+                                  ↑ Increased by ৳{formatBdtFull(Math.abs(row.dueDelta))}
+                                  {row.dueDeltaPct !== null ? ` (+${row.dueDeltaPct}%)` : ''} vs prev. year
+                                </p>
+                              )}
+                              {row.dueChangeDirection === 'unchanged' && (
+                                <p className="font-medium text-slate-500 dark:text-slate-400">
+                                  No change vs prev. year
+                                </p>
+                              )}
+                              {row.dueChangeDirection === 'baseline' && (
+                                <p className="font-medium text-indigo-600 dark:text-sky-400">
+                                  Baseline year
+                                </p>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      }}
                     />
                     <Bar
-                      dataKey="collected"
-                      name="Collected"
-                      fill="#0d9488"
-                      radius={[6, 6, 0, 0]}
-                      maxBarSize={38}
-                    />
-                  </ComposedChart>
+                      dataKey="outstanding"
+                      name="Outstanding Due"
+                      radius={[8, 8, 0, 0]}
+                      maxBarSize={64}
+                      isAnimationActive={false}
+                    >
+                      {yearSeries.map((entry) => (
+                        <Cell
+                          key={entry.year}
+                          fill={getDueBarColor(entry.dueChangeDirection)}
+                        />
+                      ))}
+                      <LabelList
+                        dataKey="barLabel"
+                        position="top"
+                        style={{ fill: isDark ? '#e2e8f0' : '#0f172a', fontSize: 11, fontWeight: 700 }}
+                      />
+                    </Bar>
+                  </BarChart>
                 </ResponsiveContainer>
               </div>
+              {yearSeries.length >= 2 && (
+                <div className="mt-3 flex flex-wrap gap-2 border-t border-slate-100 pt-3 dark:border-slate-800">
+                  {yearSeries.slice(1).map((row, idx) => {
+                    const prev = yearSeries[idx];
+                    const isDown = row.dueChangeDirection === 'decreased';
+                    const isUp = row.dueChangeDirection === 'increased';
+                    return (
+                      <span
+                        key={row.year}
+                        className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11px] font-medium ${
+                          isDown
+                            ? 'border-emerald-200 bg-emerald-50/70 text-emerald-900 dark:border-emerald-900/60 dark:bg-emerald-950/35 dark:text-emerald-200'
+                            : isUp
+                              ? 'border-rose-200 bg-rose-50/70 text-rose-900 dark:border-rose-900/60 dark:bg-rose-950/35 dark:text-rose-200'
+                              : 'border-slate-200 bg-slate-50 text-slate-700 dark:border-slate-700 dark:bg-slate-800/60 dark:text-slate-300'
+                        }`}
+                      >
+                        <span className="font-semibold">{prev.year} → {row.year}</span>
+                        <span className="font-mono-tabular font-bold">
+                          {isDown
+                            ? `↓ -${formatBdtCompact(Math.abs(row.dueDelta || 0))}${row.dueDeltaPct !== null ? ` (${row.dueDeltaPct}%)` : ''}`
+                            : isUp
+                              ? `↑ +${formatBdtCompact(Math.abs(row.dueDelta || 0))}${row.dueDeltaPct !== null ? ` (+${row.dueDeltaPct}%)` : ''}`
+                              : '= 0'}
+                        </span>
+                      </span>
+                    );
+                  })}
+                </div>
+              )}
             </div>
           </div>
 
@@ -1059,7 +1370,7 @@ export function AnalyticsDashboard({
               </div>
               <button
                 type="button"
-                onClick={onOpenRecords}
+                onClick={() => openFilteredRecords('overdue')}
                 className="rounded-lg bg-rose-600 px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-rose-700 whitespace-nowrap"
               >
                 Review Overdue

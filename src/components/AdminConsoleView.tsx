@@ -1828,7 +1828,14 @@ export function AdminConsoleView({
             todayIso={todayIso}
             isDark={isDark}
             onOpenStudent={(sid) => setProfileStudentId(sid)}
-            onOpenRecords={() => selectTab('records')}
+            onOpenRecords={(filterMode, term, year) => {
+              setFilter(filterMode ?? '');
+              setRecordTermFilter(term ?? 'All');
+              setRecordYearFilter(year ?? 'All');
+              setQuery('');
+              selectTab('records');
+            }}
+            onOpenStudents={() => selectTab('students')}
           />
         ) : subTab === 'students' ? (
           <StudentHistoryDirectory
@@ -1904,24 +1911,24 @@ export function AdminConsoleView({
             </div>
 
             <div className="overflow-x-auto">
-              <table className="w-full border-collapse text-left text-[13px]">
+              <table className="w-full border-collapse text-left text-[12px]">
                 <thead>
                   <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-semibold text-slate-600 dark:border-slate-800 dark:bg-slate-800/60 dark:text-slate-300">
-                    <th className="px-2.5 py-2.5 whitespace-nowrap">Date</th>
-                    <th className="px-2.5 py-2.5 whitespace-nowrap">Semester</th>
-                    <th className="px-2.5 py-2.5 whitespace-nowrap">Student ID</th>
-                    <th className="px-2.5 py-2.5 whitespace-nowrap">Dept.</th>
-                    <th className="px-2.5 py-2.5 whitespace-nowrap">Student</th>
-                    <th className="px-2.5 py-2.5 whitespace-nowrap">Guardian</th>
-                    <th className="px-2.5 py-2.5 whitespace-nowrap">Email</th>
-                    <th className="px-2.5 py-2.5 text-right whitespace-nowrap">Due Amount</th>
-                    <th className="px-2.5 py-2.5 whitespace-nowrap">Due Date</th>
-                    <th className="px-2.5 py-2.5 whitespace-nowrap">Status</th>
-                    <th className="px-2.5 py-2.5 whitespace-nowrap">Payment</th>
-                    <th className="px-2.5 py-2.5 whitespace-nowrap">Last Reminder</th>
-                    <th className="px-2.5 py-2.5 whitespace-nowrap">Application</th>
-                    <th className="px-2.5 py-2.5 whitespace-nowrap">Sheet</th>
-                    <th className="px-2.5 py-2.5 text-right whitespace-nowrap">Action</th>
+                    <th className="px-2 py-2 whitespace-nowrap">Date</th>
+                    <th className="px-2 py-2 whitespace-nowrap">Semester</th>
+                    <th className="px-2 py-2 whitespace-nowrap">Student ID</th>
+                    <th className="px-1.5 py-2 whitespace-nowrap">Dept.</th>
+                    <th className="px-2 py-2 whitespace-nowrap">Student</th>
+                    <th className="px-2 py-2 whitespace-nowrap">Guardian</th>
+                    <th className="px-2 py-2 whitespace-nowrap">Email</th>
+                    <th className="px-2 py-2 text-right whitespace-nowrap">Due Amount</th>
+                    <th className="px-2 py-2 whitespace-nowrap">Due Date</th>
+                    <th className="px-2 py-2 whitespace-nowrap">Status</th>
+                    <th className="px-1.5 py-2 whitespace-nowrap">Payment</th>
+                    <th className="px-2 py-2 whitespace-nowrap">Reminder</th>
+                    <th className="px-1.5 py-2 text-center whitespace-nowrap">App.</th>
+                    <th className="px-1.5 py-2 text-center whitespace-nowrap">Sheet</th>
+                    <th className="px-2 py-2 text-right whitespace-nowrap">Action</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
@@ -1966,12 +1973,14 @@ export function AdminConsoleView({
                               : 'hover:bg-indigo-50/40 dark:hover:bg-slate-800/40'
                           }
                         >
-                          <td className="px-2.5 py-2.5 text-slate-700 font-mono-tabular whitespace-nowrap dark:text-slate-300">
+                          <td className="px-2 py-2 text-slate-700 font-mono-tabular whitespace-nowrap dark:text-slate-300">
                             {r.pdate}
                           </td>
-                          <td className="px-2.5 py-2.5 text-xs text-slate-700 whitespace-nowrap dark:text-slate-300">
-                            <div className="inline-flex items-center gap-1">
-                              <span>{r.semesterName || '—'}</span>
+                          <td className="px-2 py-2 text-[11px] text-slate-700 whitespace-nowrap dark:text-slate-300">
+                            <div className="inline-flex items-center gap-1 max-w-[148px]">
+                              <span className="truncate" title={r.semesterName || ''}>
+                                {r.semesterName || '—'}
+                              </span>
                               {!isViewer && (
                                 <button
                                   type="button"
@@ -1984,14 +1993,14 @@ export function AdminConsoleView({
                                         'Fall 2026 [Final Exam]',
                                     );
                                   }}
-                                  className="rounded p-0.5 text-slate-400 hover:bg-slate-100 hover:text-indigo-600 dark:hover:bg-slate-700"
+                                  className="shrink-0 rounded p-0.5 text-slate-400 hover:bg-slate-100 hover:text-indigo-600 dark:hover:bg-slate-700"
                                 >
                                   <Pencil className="h-3 w-3" />
                                 </button>
                               )}
                             </div>
                           </td>
-                          <td className="px-2.5 py-2.5 font-mono-tabular whitespace-nowrap">
+                          <td className="px-2 py-2 font-mono-tabular whitespace-nowrap">
                             <button
                               type="button"
                               onClick={() => setProfileStudentId(r.studentId)}
@@ -2001,19 +2010,21 @@ export function AdminConsoleView({
                               {r.studentId}
                             </button>
                           </td>
-                          <td className="px-2.5 py-2.5 text-slate-700 whitespace-nowrap dark:text-slate-300">
+                          <td className="px-1.5 py-2 text-slate-700 font-medium whitespace-nowrap dark:text-slate-300">
                             {r.dept}
                           </td>
-                          <td className="px-2.5 py-2.5 text-slate-700 font-mono-tabular whitespace-nowrap dark:text-slate-300">
+                          <td className="px-2 py-2 text-[11px] text-slate-700 font-mono-tabular whitespace-nowrap dark:text-slate-300">
                             {r.phone}
                           </td>
-                          <td className="px-2.5 py-2.5 text-slate-700 font-mono-tabular whitespace-nowrap dark:text-slate-300">
+                          <td className="px-2 py-2 text-[11px] text-slate-700 font-mono-tabular whitespace-nowrap dark:text-slate-300">
                             {r.guardian}
                           </td>
-                          <td className="px-2.5 py-2.5 text-slate-700 whitespace-nowrap dark:text-slate-300">
-                            {r.email}
+                          <td className="px-2 py-2 text-[11px] text-slate-700 whitespace-nowrap dark:text-slate-300">
+                            <span className="block max-w-[155px] truncate" title={r.email}>
+                              {r.email}
+                            </span>
                           </td>
-                          <td className="px-2.5 py-2.5 text-right font-semibold text-slate-900 font-mono-tabular whitespace-nowrap dark:text-white">
+                          <td className="px-2 py-2 text-right font-semibold text-slate-900 font-mono-tabular whitespace-nowrap dark:text-white">
                             <div className="inline-flex items-center justify-end gap-1">
                               <span>{formatDueAmount(r.due)} BDT</span>
                               {!isViewer && (
@@ -2025,14 +2036,14 @@ export function AdminConsoleView({
                                     setEditingDueRecord(r);
                                     setRecordDueDraft(String(r.due ?? '').replace(/,/g, '').trim());
                                   }}
-                                  className="rounded p-0.5 text-slate-400 hover:bg-slate-100 hover:text-indigo-600 dark:hover:bg-slate-700"
+                                  className="shrink-0 rounded p-0.5 text-slate-400 hover:bg-slate-100 hover:text-indigo-600 dark:hover:bg-slate-700"
                                 >
                                   <Pencil className="h-3 w-3" />
                                 </button>
                               )}
                             </div>
                           </td>
-                          <td className="px-2.5 py-2.5 font-mono-tabular whitespace-nowrap">
+                          <td className="px-2 py-2 text-[11px] font-mono-tabular whitespace-nowrap">
                             <span
                               className={
                                 isOverdue
@@ -2043,9 +2054,9 @@ export function AdminConsoleView({
                               {r.dueDate}
                             </span>
                           </td>
-                          <td className="px-2.5 py-2.5 whitespace-nowrap">
+                          <td className="px-2 py-2 whitespace-nowrap">
                             <span
-                              className={`inline-block rounded-md px-2 py-0.5 text-[11px] font-semibold ${
+                              className={`inline-block rounded-md px-1.5 py-0.5 text-[10px] font-semibold ${
                                 r.status === 'Approved'
                                   ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300'
                                   : r.status === 'Rejected'
@@ -2056,14 +2067,14 @@ export function AdminConsoleView({
                               {r.status}
                             </span>
                             {r.approved && (
-                              <div className="mt-0.5 text-[10px] text-slate-500 font-mono-tabular dark:text-slate-400">
+                              <div className="mt-0.5 text-[9px] text-slate-500 font-mono-tabular dark:text-slate-400">
                                 {r.approved}
                               </div>
                             )}
                           </td>
-                          <td className="px-2.5 py-2.5 whitespace-nowrap">
+                          <td className="px-1.5 py-2 whitespace-nowrap">
                             <span
-                              className={`inline-block rounded-md px-2 py-0.5 text-[11px] font-semibold ${
+                              className={`inline-block rounded-md px-1.5 py-0.5 text-[10px] font-semibold ${
                                 r.pay === 'Paid'
                                   ? 'bg-teal-50 text-teal-700 dark:bg-teal-950/60 dark:text-teal-300'
                                   : isOverdue
@@ -2074,11 +2085,11 @@ export function AdminConsoleView({
                               {r.pay === 'Paid' ? 'Paid' : isOverdue ? 'Overdue' : 'Due'}
                             </span>
                           </td>
-                          <td className="px-2.5 py-2.5 text-xs text-slate-600 font-mono-tabular whitespace-nowrap dark:text-slate-400">
+                          <td className="px-2 py-2 text-[11px] text-slate-600 font-mono-tabular whitespace-nowrap dark:text-slate-400">
                             {r.remind || '—'}
                           </td>
-                          <td className="px-2.5 py-2.5 text-xs whitespace-nowrap">
-                            <div className="inline-flex items-center gap-1">
+                          <td className="px-1.5 py-2 text-center text-[11px] whitespace-nowrap">
+                            <div className="inline-flex items-center justify-center gap-1">
                               {r.applicationFileUrl &&
                                 /^https:\/\/drive\.google\.com\//i.test(r.applicationFileUrl) && (
                                   <a
@@ -2086,7 +2097,7 @@ export function AdminConsoleView({
                                     target="_blank"
                                     rel="noopener noreferrer"
                                     title={r.applicationFileName || 'Open PDF in Google Drive'}
-                                    className="inline-flex items-center gap-1 rounded-md border border-emerald-300 bg-emerald-50 px-2 py-1 text-xs font-medium text-emerald-800 hover:bg-emerald-100 dark:border-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-300"
+                                    className="inline-flex items-center gap-1 rounded-md border border-emerald-300 bg-emerald-50 px-1.5 py-0.5 text-[11px] font-medium text-emerald-800 hover:bg-emerald-100 dark:border-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-300"
                                   >
                                     <ExternalLink className="h-3 w-3" />
                                     Drive
@@ -2097,7 +2108,7 @@ export function AdminConsoleView({
                                   type="button"
                                   onClick={() => void handleDownloadPdf(r)}
                                   title={r.applicationFileName || 'Download PDF'}
-                                  className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2 py-1 text-xs font-medium text-[#1f4e79] hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-sky-300"
+                                  className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-1.5 py-0.5 text-[11px] font-medium text-[#1f4e79] hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-sky-300"
                                 >
                                   <FileText className="h-3 w-3" />
                                   PDF
@@ -2108,17 +2119,31 @@ export function AdminConsoleView({
                                   title="Re-deploy Apps Script v3 in Google Sheets tab to upload this PDF to Google Drive and create the column O link."
                                   className="rounded bg-amber-50 px-1.5 py-0.5 text-[10px] font-medium text-amber-800 border border-amber-200 dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-300"
                                 >
-                                  No Drive link
+                                  No link
                                 </span>
                               )}
                               {!r.applicationFileUrl && !r.applicationFileId && (
-                                <span className="text-slate-400">
-                                  {r.applicationFileName ? r.applicationFileName : '—'}
+                                <span
+                                  title={r.applicationFileName || 'No PDF attached'}
+                                  className={
+                                    r.applicationFileName
+                                      ? 'inline-flex items-center gap-1 rounded-md border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-[10px] font-medium text-slate-500 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-400'
+                                      : 'text-slate-400'
+                                  }
+                                >
+                                  {r.applicationFileName ? (
+                                    <>
+                                      <FileText className="h-3 w-3" />
+                                      PDF
+                                    </>
+                                  ) : (
+                                    '—'
+                                  )}
                                 </span>
                               )}
                             </div>
                           </td>
-                          <td className="px-2.5 py-2.5 text-xs whitespace-nowrap">
+                          <td className="px-1.5 py-2 text-center text-[11px] whitespace-nowrap">
                             <span
                               className={
                                 r.sheetSynced
@@ -2126,15 +2151,15 @@ export function AdminConsoleView({
                                   : 'font-medium text-amber-700 dark:text-amber-400'
                               }
                             >
-                              {r.sheetSynced ? 'Synced' : 'Pending sync'}
+                              {r.sheetSynced ? 'Synced' : 'Pending'}
                             </span>
                           </td>
-                          <td className="px-2.5 py-2.5 text-right whitespace-nowrap">
+                          <td className="px-2 py-2 text-right whitespace-nowrap">
                             <button
                               type="button"
                               onClick={() => setViewingRecordId(r.id)}
                               title={`View details and actions for ${r.studentId}`}
-                              className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-1.5 text-xs font-semibold text-indigo-700 transition-colors hover:bg-indigo-100 dark:border-indigo-800 dark:bg-indigo-950/60 dark:text-sky-300 dark:hover:bg-indigo-950"
+                              className="inline-flex items-center gap-1 rounded-lg border border-indigo-200 bg-indigo-50 px-2.5 py-1 text-[11px] font-semibold text-indigo-700 transition-colors hover:bg-indigo-100 dark:border-indigo-800 dark:bg-indigo-950/60 dark:text-sky-300 dark:hover:bg-indigo-950"
                             >
                               <Eye className="h-3.5 w-3.5" />
                               View
@@ -2765,7 +2790,7 @@ export function AdminConsoleView({
               ) : (
                 <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-200 bg-amber-50/80 px-3 py-2.5 text-xs text-amber-800 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-300">
                   <span>
-                    Connect your Gmail ({sessionUser?.email || 'departmental email'}) to send approval emails directly from your account.
+                    Use <strong>Open in Gmail</strong> below to send immediately from your own email with zero setup, or connect Gmail for 1-click automatic sending.
                   </span>
                   <button
                     type="button"
@@ -2784,7 +2809,24 @@ export function AdminConsoleView({
               )}
             </div>
 
-            <div className="mt-6 flex flex-wrap items-center justify-end gap-2">
+            <div className="mt-6 flex flex-wrap items-center justify-between gap-2">
+              <a
+                href={`https://mail.google.com/mail/?view=cm&fs=1&to=${encodeURIComponent(
+                  approveTargetEmail || pendingApproveRecord.email,
+                )}&su=${encodeURIComponent(
+                  buildStudentPaymentEmailSubject('approval', {
+                    studentId: pendingApproveRecord.studentId,
+                    due: pendingApproveRecord.due,
+                  }),
+                )}&body=${encodeURIComponent(approveEmailBody)}`}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+              >
+                <Mail className="h-3.5 w-3.5 text-rose-600 dark:text-rose-400" />
+                Open in Gmail
+              </a>
+              <div className="flex flex-wrap items-center justify-end gap-2">
               <button
                 type="button"
                 disabled={busyRecordId === pendingApproveRecord.id}
@@ -2824,6 +2866,7 @@ export function AdminConsoleView({
                   ? 'Sending Email…'
                   : 'Approve & Send Email'}
               </button>
+              </div>
             </div>
           </div>
         </div>
@@ -2989,6 +3032,22 @@ export function AdminConsoleView({
                 >
                   {copiedSmsText ? 'SMS Copied' : 'Copy SMS Text'}
                 </button>
+                <a
+                  href={`https://mail.google.com/mail/?view=cm&fs=1&to=${encodeURIComponent(
+                    followupTargetEmail,
+                  )}&su=${encodeURIComponent(
+                    buildStudentPaymentEmailSubject('followup', {
+                      studentId: followupRecord.studentId,
+                      due: followupRecord.due,
+                    }),
+                  )}&body=${encodeURIComponent(followupMessage)}`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-700 hover:bg-rose-100 dark:border-rose-900/60 dark:bg-rose-950/40 dark:text-rose-300"
+                >
+                  <Mail className="h-3.5 w-3.5" />
+                  Open in Gmail
+                </a>
                 <a
                   href={`mailto:${encodeURIComponent(followupTargetEmail)}?subject=${encodeURIComponent(
                     buildStudentPaymentEmailSubject('followup', {
