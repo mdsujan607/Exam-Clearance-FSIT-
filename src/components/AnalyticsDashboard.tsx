@@ -121,6 +121,8 @@ export function AnalyticsDashboard({
   const [highDueDept, setHighDueDept] = useState<'All' | DeptCode>('All');
   const [showDeptSummaryModal, setShowDeptSummaryModal] = useState(false);
   const [focusedDept, setFocusedDept] = useState<DeptCode | null>(null);
+  const [deptChartMode, setDeptChartMode] = useState<'semester' | 'total'>('semester');
+  const [deptScaleMode, setDeptScaleMode] = useState<'linear' | 'sqrt'>('linear');
 
   const availableYears = useMemo(() => getAvailableYears(records), [records]);
   const availableSemesters = useMemo(() => getAvailableSemesters(records), [records]);
@@ -153,6 +155,66 @@ export function AnalyticsDashboard({
     () => buildStudentSummaries(filteredRecords, todayIso),
     [filteredRecords, todayIso],
   );
+
+  const deptSemesterColumns = useMemo(() => {
+    return semesterSeries.map((sem, idx) => ({
+      key: `sem_${idx}`,
+      labelKey: `sem_${idx}_label`,
+      dirKey: `sem_${idx}_dir`,
+      semester: sem.semester,
+      shortLabel: sem.shortLabel,
+      compactTag: sem.shortLabel.replace(/\s+(Final|Reg\.|Mid)$/i, ''),
+    }));
+  }, [semesterSeries]);
+
+  const shouldOfferBalancedScale = useMemo(() => {
+    const vals: number[] = [];
+    for (const d of deptSeries) {
+      if (deptChartMode === 'total') {
+        if (d.outstanding > 0) vals.push(d.outstanding);
+      } else {
+        for (const s of d.semesterBreakdown) {
+          if (s.outstanding > 0) vals.push(s.outstanding);
+        }
+      }
+    }
+    if (vals.length < 2) return false;
+    const minV = Math.min(...vals);
+    const maxV = Math.max(...vals);
+    return minV > 0 && maxV / minV > 15;
+  }, [deptSeries, deptChartMode]);
+
+  const effectiveDeptScale = shouldOfferBalancedScale ? deptScaleMode : 'linear';
+
+  const deptGroupedData = useMemo(() => {
+    return deptSeries.map((d) => {
+      const semByName = new Map(d.semesterBreakdown.map((s) => [s.semester, s]));
+      const row: Record<string, unknown> = {
+        dept: d.dept,
+        rawDept: d,
+      };
+      deptSemesterColumns.forEach((col) => {
+        const entry = semByName.get(col.semester);
+        if (!entry) {
+          row[col.key] = null;
+          row[col.labelKey] = '';
+          row[col.dirKey] = 'baseline';
+        } else {
+          const plotted =
+            effectiveDeptScale === 'sqrt'
+              ? Math.sqrt(Math.max(0, entry.outstanding))
+              : entry.outstanding;
+          row[col.key] = plotted;
+          row[col.labelKey] =
+            entry.outstanding === 0 && entry.dueChangeDirection === 'decreased'
+              ? '৳0 ↓'
+              : `${formatBdtCompact(entry.outstanding)}${getDueArrowSuffix(entry.dueChangeDirection)}`;
+          row[col.dirKey] = entry.dueChangeDirection;
+        }
+      });
+      return row;
+    });
+  }, [deptSeries, deptSemesterColumns, effectiveDeptScale]);
 
   const HIGH_DUE_THRESHOLD = 50000;
 
@@ -955,128 +1017,335 @@ export function AnalyticsDashboard({
 
           <div className="grid grid-cols-1 gap-4 xl:grid-cols-12">
             {/* Department-wise Due Amount Comparison (Ups & Downs) */}
-            <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs xl:col-span-6 dark:border-slate-800 dark:bg-slate-900">
-              <div className="mb-3 flex flex-wrap items-start justify-between gap-2">
+            <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs xl:col-span-12 dark:border-slate-800 dark:bg-slate-900">
+              <div className="mb-3 flex flex-wrap items-start justify-between gap-3">
                 <div>
                   <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
                     Department-wise Due Amount Comparison (Ups &amp; Downs)
                   </h3>
                   <p className="text-xs text-slate-500 dark:text-slate-400">
-                    Unpaid due (BDT) per department — color shows latest vs previous semester trend
+                    {deptChartMode === 'semester'
+                      ? 'Semester-wise unpaid due (BDT) bars above each department — color shows rise or drop vs that department’s previous semester'
+                      : 'Total unpaid due (BDT) per department — color shows latest vs previous semester trend'}
                   </p>
                 </div>
-                <DueChangeLegend />
-              </div>
-              <div className="h-64 w-full">
-                <ResponsiveContainer width="100%" height="100%">
-                  <BarChart
-                    data={deptSeries.map((d) => ({
-                      ...d,
-                      barLabel: `${formatBdtCompact(d.outstanding)}${getDueArrowSuffix(d.dueChangeDirection)}`,
-                    }))}
-                    margin={{ top: 24, right: 16, left: 0, bottom: 0 }}
-                  >
-                    <CartesianGrid strokeDasharray="3 3" stroke={gridColor} vertical={false} />
-                    <XAxis
-                      dataKey="dept"
-                      tick={{ fill: tickColor, fontSize: 12 }}
-                      axisLine={{ stroke: gridColor }}
-                      tickLine={false}
-                    />
-                    <YAxis
-                      tickFormatter={(v) => formatBdtCompact(Number(v))}
-                      tick={{ fill: tickColor, fontSize: 11 }}
-                      axisLine={false}
-                      tickLine={false}
-                      width={52}
-                    />
-                    <Tooltip
-                      content={({ active, payload }) => {
-                        if (!active || !payload || !payload.length) return null;
-                        const row = payload[0].payload as (typeof deptSeries)[number];
-                        return (
-                          <div style={tooltipStyle} className="border p-3 text-xs">
-                            <p className="font-bold text-slate-900 dark:text-white">
-                              {row.dept} — {DEPT_FULL_NAMES[row.dept]}
-                            </p>
-                            <div className="mt-1.5 space-y-1 font-mono-tabular">
-                              <p className="font-bold text-slate-900 dark:text-slate-100">
-                                Due (Unpaid): ৳{formatBdtFull(row.outstanding)} ({row.sharePct}% share)
-                              </p>
-                              <p className="text-slate-600 dark:text-slate-300">
-                                Total Committed: ৳{formatBdtFull(row.totalDue)} · Paid: ৳{formatBdtFull(row.collected)}
-                              </p>
-                              {row.dueChangeDirection === 'decreased' && row.dueDelta !== null && (
-                                <p className="font-bold text-emerald-600 dark:text-emerald-400">
-                                  ↓ Decreased by ৳{formatBdtFull(Math.abs(row.dueDelta))}
-                                  {row.dueDeltaPct !== null ? ` (${row.dueDeltaPct}%)` : ''} ({row.prevSemesterLabel} → {row.latestSemesterLabel})
-                                </p>
-                              )}
-                              {row.dueChangeDirection === 'increased' && row.dueDelta !== null && (
-                                <p className="font-bold text-rose-600 dark:text-rose-400">
-                                  ↑ Increased by ৳{formatBdtFull(Math.abs(row.dueDelta))}
-                                  {row.dueDeltaPct !== null ? ` (+${row.dueDeltaPct}%)` : ''} ({row.prevSemesterLabel} → {row.latestSemesterLabel})
-                                </p>
-                              )}
-                              {row.dueChangeDirection === 'unchanged' && (
-                                <p className="font-medium text-slate-500 dark:text-slate-400">
-                                  No change ({row.prevSemesterLabel} → {row.latestSemesterLabel})
-                                </p>
-                              )}
-                              {row.dueChangeDirection === 'baseline' && (
-                                <p className="font-medium text-indigo-600 dark:text-sky-400">
-                                  Single semester recorded ({row.latestSemesterLabel})
-                                </p>
-                              )}
-                            </div>
-                          </div>
-                        );
-                      }}
-                    />
-                    <Bar
-                      dataKey="outstanding"
-                      name="Outstanding Due"
-                      radius={[8, 8, 0, 0]}
-                      maxBarSize={48}
-                      isAnimationActive={false}
+                <div className="flex flex-wrap items-center gap-3">
+                  <div className="inline-flex items-center rounded-lg bg-slate-100 p-0.5 dark:bg-slate-800">
+                    <button
+                      type="button"
+                      onClick={() => setDeptChartMode('semester')}
+                      className={`rounded-md px-2.5 py-1 text-[11px] font-semibold transition-all whitespace-nowrap ${
+                        deptChartMode === 'semester'
+                          ? 'bg-white text-indigo-700 shadow-xs dark:bg-slate-900 dark:text-sky-300'
+                          : 'text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white'
+                      }`}
                     >
-                      {deptSeries.map((entry) => (
-                        <Cell
-                          key={entry.dept}
-                          fill={getDueBarColor(entry.dueChangeDirection)}
-                        />
-                      ))}
-                      <LabelList
-                        dataKey="barLabel"
-                        position="top"
-                        style={{ fill: isDark ? '#e2e8f0' : '#0f172a', fontSize: 11, fontWeight: 700 }}
+                      By Semester
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setDeptChartMode('total')}
+                      className={`rounded-md px-2.5 py-1 text-[11px] font-semibold transition-all whitespace-nowrap ${
+                        deptChartMode === 'total'
+                          ? 'bg-white text-indigo-700 shadow-xs dark:bg-slate-900 dark:text-sky-300'
+                          : 'text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white'
+                      }`}
+                    >
+                      Dept Total
+                    </button>
+                  </div>
+                  {shouldOfferBalancedScale && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setDeptScaleMode((prev) => (prev === 'linear' ? 'sqrt' : 'linear'))
+                      }
+                      title="Toggle square-root height scaling so smaller departments are easier to see alongside large departments"
+                      className={`rounded-lg border px-2.5 py-1 text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                        deptScaleMode === 'sqrt'
+                          ? 'border-indigo-300 bg-indigo-50 text-indigo-700 dark:border-indigo-700 dark:bg-indigo-950/60 dark:text-sky-300'
+                          : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300'
+                      }`}
+                    >
+                      {deptScaleMode === 'sqrt' ? 'Balanced Scale: On' : 'Balanced Scale'}
+                    </button>
+                  )}
+                  <DueChangeLegend />
+                </div>
+              </div>
+
+              <div className="h-72 w-full">
+                <ResponsiveContainer width="100%" height="100%">
+                  {deptChartMode === 'semester' ? (
+                    <BarChart
+                      data={deptGroupedData}
+                      barCategoryGap="22%"
+                      barGap={4}
+                      margin={{ top: 28, right: 16, left: 0, bottom: 4 }}
+                    >
+                      <CartesianGrid strokeDasharray="3 3" stroke={gridColor} vertical={false} />
+                      <XAxis
+                        dataKey="dept"
+                        tick={{ fill: tickColor, fontSize: 12, fontWeight: 700 }}
+                        axisLine={{ stroke: gridColor }}
+                        tickLine={false}
                       />
-                    </Bar>
-                  </BarChart>
+                      <YAxis
+                        tickFormatter={(v) => {
+                          const raw = effectiveDeptScale === 'sqrt' ? Number(v) * Number(v) : Number(v);
+                          return formatBdtCompact(raw);
+                        }}
+                        tick={{ fill: tickColor, fontSize: 11 }}
+                        axisLine={false}
+                        tickLine={false}
+                        width={56}
+                      />
+                      <Tooltip
+                        cursor={{ fill: isDark ? 'rgba(148,163,184,0.08)' : 'rgba(99,102,241,0.05)' }}
+                        content={({ active, payload }) => {
+                          if (!active || !payload || !payload.length) return null;
+                          const row = payload[0].payload.rawDept as (typeof deptSeries)[number];
+                          return (
+                            <div style={tooltipStyle} className="min-w-[260px] border p-3 text-xs">
+                              <p className="font-bold text-slate-900 dark:text-white">
+                                {row.dept} — {DEPT_FULL_NAMES[row.dept]}
+                              </p>
+                              <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+                                Semester-wise unpaid dues (non-cumulative)
+                              </p>
+                              <div className="mt-2 space-y-1.5 font-mono-tabular">
+                                {row.semesterBreakdown.map((s) => {
+                                  const isDown = s.dueChangeDirection === 'decreased';
+                                  const isUp = s.dueChangeDirection === 'increased';
+                                  return (
+                                    <div
+                                      key={s.semester}
+                                      className="flex items-center justify-between gap-4 border-b border-slate-100 pb-1 last:border-b-0 last:pb-0 dark:border-slate-800"
+                                    >
+                                      <span className="font-sans font-semibold text-slate-700 dark:text-slate-200">
+                                        {s.shortLabel}
+                                      </span>
+                                      <div className="text-right">
+                                        <span className="font-bold text-slate-900 dark:text-white">
+                                          ৳{formatBdtFull(s.outstanding)}
+                                        </span>
+                                        {isDown && s.dueDelta !== null && (
+                                          <span className="ml-1.5 text-[10px] font-bold text-emerald-600 dark:text-emerald-400">
+                                            ↓ -{formatBdtCompact(Math.abs(s.dueDelta))}
+                                            {s.dueDeltaPct !== null ? ` (${s.dueDeltaPct}%)` : ''}
+                                          </span>
+                                        )}
+                                        {isUp && s.dueDelta !== null && (
+                                          <span className="ml-1.5 text-[10px] font-bold text-rose-600 dark:text-rose-400">
+                                            ↑ +{formatBdtCompact(Math.abs(s.dueDelta))}
+                                            {s.dueDeltaPct !== null ? ` (+${s.dueDeltaPct}%)` : ''}
+                                          </span>
+                                        )}
+                                        {s.dueChangeDirection === 'baseline' && (
+                                          <span className="ml-1.5 text-[10px] font-medium text-indigo-600 dark:text-sky-400">
+                                            Base
+                                          </span>
+                                        )}
+                                      </div>
+                                    </div>
+                                  );
+                                })}
+                              </div>
+                            </div>
+                          );
+                        }}
+                      />
+                      {deptSemesterColumns.map((col) => (
+                        <Bar
+                          key={col.key}
+                          dataKey={col.key}
+                          name={col.shortLabel}
+                          radius={[6, 6, 0, 0]}
+                          maxBarSize={38}
+                          isAnimationActive={false}
+                        >
+                          {deptGroupedData.map((entry) => {
+                            const dir = (entry[col.dirKey] as 'baseline' | 'decreased' | 'increased' | 'unchanged') || 'baseline';
+                            return (
+                              <Cell
+                                key={`${String(entry.dept)}_${col.key}`}
+                                fill={getDueBarColor(dir)}
+                              />
+                            );
+                          })}
+                          <LabelList
+                            dataKey={col.labelKey}
+                            position="top"
+                            style={{
+                              fill: isDark ? '#e2e8f0' : '#0f172a',
+                              fontSize: 10,
+                              fontWeight: 700,
+                            }}
+                          />
+                        </Bar>
+                      ))}
+                    </BarChart>
+                  ) : (
+                    <BarChart
+                      data={deptSeries.map((d) => ({
+                        ...d,
+                        plottedOutstanding:
+                          effectiveDeptScale === 'sqrt'
+                            ? Math.sqrt(Math.max(0, d.outstanding))
+                            : d.outstanding,
+                        barLabel: `${formatBdtCompact(d.outstanding)}${getDueArrowSuffix(d.dueChangeDirection)}`,
+                      }))}
+                      margin={{ top: 24, right: 16, left: 0, bottom: 0 }}
+                    >
+                      <CartesianGrid strokeDasharray="3 3" stroke={gridColor} vertical={false} />
+                      <XAxis
+                        dataKey="dept"
+                        tick={{ fill: tickColor, fontSize: 12, fontWeight: 700 }}
+                        axisLine={{ stroke: gridColor }}
+                        tickLine={false}
+                      />
+                      <YAxis
+                        tickFormatter={(v) => {
+                          const raw = effectiveDeptScale === 'sqrt' ? Number(v) * Number(v) : Number(v);
+                          return formatBdtCompact(raw);
+                        }}
+                        tick={{ fill: tickColor, fontSize: 11 }}
+                        axisLine={false}
+                        tickLine={false}
+                        width={56}
+                      />
+                      <Tooltip
+                        content={({ active, payload }) => {
+                          if (!active || !payload || !payload.length) return null;
+                          const row = payload[0].payload as (typeof deptSeries)[number];
+                          return (
+                            <div style={tooltipStyle} className="border p-3 text-xs">
+                              <p className="font-bold text-slate-900 dark:text-white">
+                                {row.dept} — {DEPT_FULL_NAMES[row.dept]}
+                              </p>
+                              <div className="mt-1.5 space-y-1 font-mono-tabular">
+                                <p className="font-bold text-slate-900 dark:text-slate-100">
+                                  Due (Unpaid): ৳{formatBdtFull(row.outstanding)} ({row.sharePct}% share)
+                                </p>
+                                <p className="text-slate-600 dark:text-slate-300">
+                                  Total Committed: ৳{formatBdtFull(row.totalDue)} · Paid: ৳{formatBdtFull(row.collected)}
+                                </p>
+                                {row.dueChangeDirection === 'decreased' && row.dueDelta !== null && (
+                                  <p className="font-bold text-emerald-600 dark:text-emerald-400">
+                                    ↓ Decreased by ৳{formatBdtFull(Math.abs(row.dueDelta))}
+                                    {row.dueDeltaPct !== null ? ` (${row.dueDeltaPct}%)` : ''} ({row.prevSemesterLabel} → {row.latestSemesterLabel})
+                                  </p>
+                                )}
+                                {row.dueChangeDirection === 'increased' && row.dueDelta !== null && (
+                                  <p className="font-bold text-rose-600 dark:text-rose-400">
+                                    ↑ Increased by ৳{formatBdtFull(Math.abs(row.dueDelta))}
+                                    {row.dueDeltaPct !== null ? ` (+${row.dueDeltaPct}%)` : ''} ({row.prevSemesterLabel} → {row.latestSemesterLabel})
+                                  </p>
+                                )}
+                                {row.dueChangeDirection === 'unchanged' && (
+                                  <p className="font-medium text-slate-500 dark:text-slate-400">
+                                    No change ({row.prevSemesterLabel} → {row.latestSemesterLabel})
+                                  </p>
+                                )}
+                                {row.dueChangeDirection === 'baseline' && (
+                                  <p className="font-medium text-indigo-600 dark:text-sky-400">
+                                    Single semester recorded ({row.latestSemesterLabel})
+                                  </p>
+                                )}
+                              </div>
+                            </div>
+                          );
+                        }}
+                      />
+                      <Bar
+                        dataKey="plottedOutstanding"
+                        name="Outstanding Due"
+                        radius={[8, 8, 0, 0]}
+                        maxBarSize={56}
+                        isAnimationActive={false}
+                      >
+                        {deptSeries.map((entry) => (
+                          <Cell
+                            key={entry.dept}
+                            fill={getDueBarColor(entry.dueChangeDirection)}
+                          />
+                        ))}
+                        <LabelList
+                          dataKey="barLabel"
+                          position="top"
+                          style={{ fill: isDark ? '#e2e8f0' : '#0f172a', fontSize: 11, fontWeight: 700 }}
+                        />
+                      </Bar>
+                    </BarChart>
+                  )}
                 </ResponsiveContainer>
               </div>
-              <div className="mt-3 flex flex-wrap gap-2 border-t border-slate-100 pt-3 dark:border-slate-800">
+
+              {/* Per-department semester-wise breakdown cards */}
+              <div className="mt-3 grid grid-cols-1 gap-2.5 border-t border-slate-100 pt-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 dark:border-slate-800">
                 {deptSeries.map((d) => {
                   const isDown = d.dueChangeDirection === 'decreased';
                   const isUp = d.dueChangeDirection === 'increased';
+                  const isSelected = selectedDept === d.dept;
                   return (
                     <button
                       key={d.dept}
                       type="button"
-                      onClick={() => setSelectedDept(selectedDept === d.dept ? 'All' : d.dept)}
-                      className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11px] font-medium transition-colors ${
-                        isDown
-                          ? 'border-emerald-200 bg-emerald-50/70 text-emerald-900 hover:bg-emerald-100 dark:border-emerald-900/60 dark:bg-emerald-950/35 dark:text-emerald-200'
-                          : isUp
-                            ? 'border-rose-200 bg-rose-50/70 text-rose-900 hover:bg-rose-100 dark:border-rose-900/60 dark:bg-rose-950/35 dark:text-rose-200'
-                            : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800/60 dark:text-slate-300'
+                      onClick={() => setSelectedDept(isSelected ? 'All' : d.dept)}
+                      className={`rounded-xl border p-2.5 text-left transition-all ${
+                        isSelected
+                          ? 'border-indigo-500 bg-indigo-50/70 ring-1 ring-indigo-500 dark:border-indigo-500 dark:bg-indigo-950/40'
+                          : 'border-slate-200 bg-slate-50/60 hover:border-indigo-300 hover:bg-white dark:border-slate-800 dark:bg-slate-800/40 dark:hover:border-slate-600'
                       }`}
                     >
-                      <span className="font-bold">{d.dept}</span>
-                      <span className="font-mono-tabular">
-                        {formatBdtCompact(d.outstanding)}
-                        {isDown && d.dueDeltaPct !== null ? ` ↓ ${d.dueDeltaPct}%` : isUp && d.dueDeltaPct !== null ? ` ↑ +${d.dueDeltaPct}%` : isDown ? ' ↓' : isUp ? ' ↑' : ''}
-                      </span>
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-bold text-slate-900 dark:text-white">
+                          {d.dept}
+                        </span>
+                        <span
+                          className={`rounded px-1.5 py-0.5 text-[10px] font-bold font-mono-tabular ${
+                            isDown
+                              ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/70 dark:text-emerald-300'
+                              : isUp
+                                ? 'bg-rose-100 text-rose-800 dark:bg-rose-950/70 dark:text-rose-300'
+                                : 'bg-indigo-50 text-indigo-700 dark:bg-indigo-950/60 dark:text-sky-300'
+                          }`}
+                        >
+                          {isDown
+                            ? `↓${d.dueDeltaPct !== null ? ` ${d.dueDeltaPct}%` : ''}`
+                            : isUp
+                              ? `↑${d.dueDeltaPct !== null ? ` +${d.dueDeltaPct}%` : ''}`
+                              : formatBdtCompact(d.outstanding)}
+                        </span>
+                      </div>
+                      <div className="mt-2 space-y-1">
+                        {d.semesterBreakdown.map((s) => {
+                          const sDown = s.dueChangeDirection === 'decreased';
+                          const sUp = s.dueChangeDirection === 'increased';
+                          return (
+                            <div
+                              key={s.semester}
+                              className="flex items-center justify-between gap-2 text-[10px]"
+                            >
+                              <span className="truncate text-slate-600 dark:text-slate-400">
+                                {s.shortLabel}
+                              </span>
+                              <span
+                                className={`shrink-0 font-mono-tabular font-bold ${
+                                  sDown
+                                    ? 'text-emerald-700 dark:text-emerald-400'
+                                    : sUp
+                                      ? 'text-rose-700 dark:text-rose-400'
+                                      : 'text-slate-800 dark:text-slate-200'
+                                }`}
+                              >
+                                {formatBdtCompact(s.outstanding)}
+                                {sDown ? ' ↓' : sUp ? ' ↑' : ''}
+                              </span>
+                            </div>
+                          );
+                        })}
+                      </div>
                     </button>
                   );
                 })}
@@ -1084,7 +1353,7 @@ export function AnalyticsDashboard({
             </div>
 
             {/* Year-wise Due Amount Comparison (Ups & Downs) */}
-            <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs xl:col-span-6 dark:border-slate-800 dark:bg-slate-900">
+            <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs xl:col-span-12 dark:border-slate-800 dark:bg-slate-900">
               <div className="mb-3 flex flex-wrap items-start justify-between gap-2">
                 <div>
                   <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">

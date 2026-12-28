@@ -438,6 +438,19 @@ export function buildYearSeries(
   });
 }
 
+export interface DeptSemesterBreakdown {
+  semester: string;
+  shortLabel: string;
+  sortKey: number;
+  applications: number;
+  outstanding: number;
+  collected: number;
+  prevOutstanding: number | null;
+  dueDelta: number | null;
+  dueDeltaPct: number | null;
+  dueChangeDirection: DueChangeDirection;
+}
+
 export interface DeptSeriesRow {
   dept: DeptCode;
   applications: number;
@@ -457,6 +470,7 @@ export interface DeptSeriesRow {
   dueChangeDirection: DueChangeDirection;
   latestSemesterLabel: string;
   prevSemesterLabel: string | null;
+  semesterBreakdown: DeptSemesterBreakdown[];
 }
 
 export function buildDeptSeries(
@@ -465,9 +479,19 @@ export function buildDeptSeries(
 ): DeptSeriesRow[] {
   const bucketMap = new Map<
     string,
-    DeptSeriesRow & {
+    Omit<DeptSeriesRow, 'semesterBreakdown'> & {
       studentSet: Set<string>;
-      semMap: Map<string, { label: string; sortKey: number; outstanding: number }>;
+      semMap: Map<
+        string,
+        {
+          semester: string;
+          label: string;
+          sortKey: number;
+          applications: number;
+          outstanding: number;
+          collected: number;
+        }
+      >;
     }
   >();
 
@@ -506,17 +530,26 @@ export function buildDeptSeries(
     const semInfo = parseSemesterInfo(r.semesterName, r.pdate, r.dueDate);
     let semEntry = bucket.semMap.get(semInfo.raw);
     if (!semEntry) {
-      semEntry = { label: semInfo.shortLabel, sortKey: semInfo.sortKey, outstanding: 0 };
+      semEntry = {
+        semester: semInfo.raw,
+        label: semInfo.shortLabel,
+        sortKey: semInfo.sortKey,
+        applications: 0,
+        outstanding: 0,
+        collected: 0,
+      };
       bucket.semMap.set(semInfo.raw, semEntry);
     }
 
     bucket.applications += 1;
+    semEntry.applications += 1;
     const sid = normalizeStudentId(r.studentId);
     if (sid) bucket.studentSet.add(sid);
     bucket.totalDue += amt;
     if (r.pay === 'Paid') {
       bucket.paidCount += 1;
       bucket.collected += amt;
+      semEntry.collected += amt;
     } else {
       bucket.unpaidCount += 1;
       bucket.outstanding += amt;
@@ -529,22 +562,40 @@ export function buildDeptSeries(
   return Array.from(bucketMap.values())
     .sort((a, b) => b.outstanding - a.outstanding || b.totalDue - a.totalDue || b.applications - a.applications)
     .map(({ studentSet, semMap, ...rest }) => {
-      const sems = Array.from(semMap.values()).sort((a, b) => a.sortKey - b.sortKey);
-      const lastSem = sems[sems.length - 1];
-      const prevSem = sems.length >= 2 ? sems[sems.length - 2] : null;
-      const delta = prevSem && lastSem ? lastSem.outstanding - prevSem.outstanding : null;
-      const deltaPct =
-        prevSem && delta !== null && prevSem.outstanding > 0
-          ? Math.round((delta / prevSem.outstanding) * 100)
+      const sortedSems = Array.from(semMap.values()).sort(
+        (a, b) => a.sortKey - b.sortKey || a.semester.localeCompare(b.semester),
+      );
+      const semesterBreakdown: DeptSemesterBreakdown[] = sortedSems.map((s, idx) => {
+        const prev = idx > 0 ? sortedSems[idx - 1].outstanding : null;
+        const delta = prev !== null ? s.outstanding - prev : null;
+        const deltaPct = prev !== null && prev > 0 && delta !== null ? Math.round((delta / prev) * 100) : null;
+        const dir: DueChangeDirection =
+          delta === null
+            ? 'baseline'
+            : delta < 0
+              ? 'decreased'
+              : delta > 0
+                ? 'increased'
+                : 'unchanged';
+        return {
+          semester: s.semester,
+          shortLabel: s.label,
+          sortKey: s.sortKey,
+          applications: s.applications,
+          outstanding: s.outstanding,
+          collected: s.collected,
+          prevOutstanding: prev,
+          dueDelta: delta,
+          dueDeltaPct: deltaPct,
+          dueChangeDirection: dir,
+        };
+      });
+
+      const lastSem = semesterBreakdown[semesterBreakdown.length - 1];
+      const prevSem =
+        semesterBreakdown.length >= 2
+          ? semesterBreakdown[semesterBreakdown.length - 2]
           : null;
-      const dir: DueChangeDirection =
-        delta === null
-          ? 'baseline'
-          : delta < 0
-            ? 'decreased'
-            : delta > 0
-              ? 'increased'
-              : 'unchanged';
 
       return {
         ...rest,
@@ -555,11 +606,12 @@ export function buildDeptSeries(
         sharePct:
           totalAllOutstanding > 0 ? Math.round((rest.outstanding / totalAllOutstanding) * 100) : 0,
         prevOutstanding: prevSem ? prevSem.outstanding : null,
-        dueDelta: delta,
-        dueDeltaPct: deltaPct,
-        dueChangeDirection: dir,
-        latestSemesterLabel: lastSem?.label || '',
-        prevSemesterLabel: prevSem?.label || null,
+        dueDelta: lastSem ? lastSem.dueDelta : null,
+        dueDeltaPct: lastSem ? lastSem.dueDeltaPct : null,
+        dueChangeDirection: lastSem ? lastSem.dueChangeDirection : 'baseline',
+        latestSemesterLabel: lastSem?.shortLabel || '',
+        prevSemesterLabel: prevSem?.shortLabel || null,
+        semesterBreakdown,
       };
     });
 }
