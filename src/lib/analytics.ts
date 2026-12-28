@@ -439,6 +439,8 @@ export function buildDeptSeries(
     }));
 }
 
+export type DueChangeDirection = 'baseline' | 'decreased' | 'increased' | 'unchanged';
+
 export interface StudentSummary {
   studentId: string;
   dept: DeptCode;
@@ -450,6 +452,12 @@ export interface StudentSummary {
   totalDue: number;
   totalPaid: number;
   outstandingBalance: number;
+  latestDue: number;
+  latestOutstanding: number;
+  latestPay: string;
+  latestStatus: string;
+  previousDue: number | null;
+  previousSemester: string | null;
   paidCount: number;
   unpaidCount: number;
   approvedCount: number;
@@ -461,15 +469,22 @@ export interface StudentSummary {
   latestDate: string;
   trend: 'improving' | 'worsening' | 'stable' | 'single';
   trendDelta: number;
+  trendPercent: number | null;
+  trendDirection: DueChangeDirection;
 }
 
 export interface StudentTrendPoint {
+  recordId: string;
   label: string;
   semester: string;
   pdate: string;
   totalDue: number;
   paid: number;
   outstanding: number;
+  previousDue: number | null;
+  delta: number | null;
+  deltaPct: number | null;
+  changeDirection: DueChangeDirection;
   status: string;
   pay: string;
 }
@@ -478,6 +493,15 @@ export interface StudentProfileData extends StudentSummary {
   recordsNewestFirst: PermissionRecord[];
   recordsChronological: PermissionRecord[];
   trendPoints: StudentTrendPoint[];
+  changeByRecordId: Record<
+    string,
+    {
+      previousDue: number | null;
+      delta: number | null;
+      deltaPct: number | null;
+      changeDirection: DueChangeDirection;
+    }
+  >;
   historyEmails: EmailLogEntry[];
 }
 
@@ -531,20 +555,29 @@ export function buildStudentSummaries(
       else if (r.status === 'Pending') pendingCount += 1;
     }
 
+    const latestDue = Math.max(0, parseDueAmountNumber(latest.due));
+    const latestOutstanding = latest.pay === 'Paid' ? 0 : latestDue;
+    const prevRecord = chrono.length >= 2 ? chrono[chrono.length - 2] : null;
+    const previousDue = prevRecord ? Math.max(0, parseDueAmountNumber(prevRecord.due)) : null;
+
     let trend: StudentSummary['trend'] = 'single';
     let trendDelta = 0;
-    if (chrono.length >= 2) {
-      const prevAmt = parseDueAmountNumber(chrono[chrono.length - 2].due);
-      const lastAmt = parseDueAmountNumber(latest.due);
-      trendDelta = lastAmt - prevAmt;
-      if (latest.pay === 'Paid' && chrono[chrono.length - 2].pay !== 'Paid') {
+    let trendPercent: number | null = null;
+    let trendDirection: DueChangeDirection = 'baseline';
+
+    if (previousDue !== null) {
+      trendDelta = latestDue - previousDue;
+      trendPercent =
+        previousDue > 0 ? Math.round(((latestDue - previousDue) / previousDue) * 100) : null;
+      if (trendDelta < 0) {
         trend = 'improving';
-      } else if (trendDelta < 0) {
-        trend = 'improving';
+        trendDirection = 'decreased';
       } else if (trendDelta > 0) {
         trend = 'worsening';
+        trendDirection = 'increased';
       } else {
         trend = 'stable';
+        trendDirection = 'unchanged';
       }
     }
 
@@ -559,6 +592,12 @@ export function buildStudentSummaries(
       totalDue,
       totalPaid,
       outstandingBalance,
+      latestDue,
+      latestOutstanding,
+      latestPay: latest.pay,
+      latestStatus: latest.status,
+      previousDue,
+      previousSemester: prevRecord ? prevRecord.semesterName || 'Unspecified' : null,
       paidCount,
       unpaidCount,
       approvedCount,
@@ -570,11 +609,16 @@ export function buildStudentSummaries(
       latestDate: latest.pdate || '',
       trend,
       trendDelta,
+      trendPercent,
+      trendDirection,
     });
   }
 
   return summaries.sort(
-    (a, b) => b.outstandingBalance - a.outstandingBalance || b.totalDue - a.totalDue || a.studentId.localeCompare(b.studentId),
+    (a, b) =>
+      b.latestDue - a.latestDue ||
+      b.semestersCount - a.semestersCount ||
+      a.studentId.localeCompare(b.studentId),
   );
 }
 
@@ -615,19 +659,50 @@ export function buildStudentProfile(
     .slice()
     .sort((a, b) => b.sentAt.localeCompare(a.sentAt));
 
+  const changeByRecordId: StudentProfileData['changeByRecordId'] = {};
   const trendPoints: StudentTrendPoint[] = recordsChronological.map((r, idx) => {
     const info = parseSemesterInfo(r.semesterName, r.pdate, r.dueDate);
     const amt = Math.max(0, parseDueAmountNumber(r.due));
+    const prevAmt =
+      idx > 0 ? Math.max(0, parseDueAmountNumber(recordsChronological[idx - 1].due)) : null;
+    const delta = prevAmt !== null ? amt - prevAmt : null;
+    const deltaPct =
+      prevAmt !== null && prevAmt > 0 && delta !== null
+        ? Math.round((delta / prevAmt) * 100)
+        : null;
+    const changeDirection: DueChangeDirection =
+      delta === null
+        ? 'baseline'
+        : delta < 0
+          ? 'decreased'
+          : delta > 0
+            ? 'increased'
+            : 'unchanged';
+
+    changeByRecordId[r.id] = {
+      previousDue: prevAmt,
+      delta,
+      deltaPct,
+      changeDirection,
+    };
+
     const dupCount = recordsChronological.length > 1 ? ` #${idx + 1}` : '';
     return {
-      label: recordsChronological.filter((x) => (x.semesterName || '') === (r.semesterName || '')).length > 1
-        ? `${info.shortLabel}${dupCount}`
-        : info.shortLabel,
+      recordId: r.id,
+      label:
+        recordsChronological.filter((x) => (x.semesterName || '') === (r.semesterName || ''))
+          .length > 1
+          ? `${info.shortLabel}${dupCount}`
+          : info.shortLabel,
       semester: info.raw,
       pdate: r.pdate,
       totalDue: amt,
       paid: r.pay === 'Paid' ? amt : 0,
       outstanding: r.pay === 'Paid' ? 0 : amt,
+      previousDue: prevAmt,
+      delta,
+      deltaPct,
+      changeDirection,
       status: r.status,
       pay: r.pay,
     };
@@ -638,6 +713,7 @@ export function buildStudentProfile(
     recordsNewestFirst,
     recordsChronological,
     trendPoints,
+    changeByRecordId,
     historyEmails,
   };
 }

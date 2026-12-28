@@ -1,12 +1,14 @@
 import { useMemo, useState } from 'react';
 import {
   ResponsiveContainer,
-  AreaChart,
-  Area,
+  BarChart,
+  Bar,
+  Cell,
   XAxis,
   YAxis,
   CartesianGrid,
   Tooltip,
+  LabelList,
 } from 'recharts';
 import {
   X,
@@ -25,6 +27,7 @@ import {
   Pencil,
   Clock,
   GraduationCap,
+  ArrowRight,
 } from 'lucide-react';
 import type { EmailLogEntry, PermissionRecord } from '../types';
 import {
@@ -176,7 +179,7 @@ export function StudentProfileModal({
 
         {/* Body */}
         <div className="max-h-[calc(100vh-14rem)] space-y-5 overflow-y-auto p-5 sm:p-6">
-          {/* 5 KPI Summary Cards */}
+          {/* 5 Non-Cumulative KPI Summary Cards */}
           <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
             <div className="rounded-xl border border-blue-200/70 bg-white p-3.5 shadow-xs dark:border-blue-900/50 dark:bg-slate-900">
               <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
@@ -190,75 +193,118 @@ export function StudentProfileModal({
               </p>
             </div>
 
-            <div className="rounded-xl border border-violet-200/70 bg-white p-3.5 shadow-xs dark:border-violet-900/50 dark:bg-slate-900">
+            <div className="rounded-xl border border-indigo-200/70 bg-white p-3.5 shadow-xs dark:border-indigo-900/50 dark:bg-slate-900">
               <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
-                Total Due
+                Latest Semester Due
               </p>
-              <p className="mt-1 text-xl font-bold text-violet-700 font-mono-tabular dark:text-violet-400">
-                {formatBdtFull(profile.totalDue)}
+              <p className="mt-1 text-xl font-bold text-indigo-700 font-mono-tabular dark:text-indigo-400">
+                {formatBdtFull(profile.latestDue)} BDT
               </p>
-              <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
-                BDT committed
+              <p
+                title={profile.latestSemester}
+                className="mt-0.5 truncate text-[11px] text-slate-500 dark:text-slate-400"
+              >
+                {profile.latestSemester}
               </p>
             </div>
 
-            <div className="rounded-xl border border-teal-200/70 bg-white p-3.5 shadow-xs dark:border-teal-900/50 dark:bg-slate-900">
+            <div className="rounded-xl border border-slate-200 bg-white p-3.5 shadow-xs dark:border-slate-800 dark:bg-slate-900">
               <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
-                Total Paid
+                Previous Semester Due
               </p>
-              <p className="mt-1 text-xl font-bold text-teal-700 font-mono-tabular dark:text-teal-400">
-                {formatBdtFull(profile.totalPaid)}
+              <p className="mt-1 text-xl font-bold text-slate-800 font-mono-tabular dark:text-slate-200">
+                {profile.previousDue !== null ? `${formatBdtFull(profile.previousDue)} BDT` : '—'}
               </p>
-              <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
-                {profile.paidCount} paid record{profile.paidCount === 1 ? '' : 's'}
+              <p
+                title={profile.previousSemester || ''}
+                className="mt-0.5 truncate text-[11px] text-slate-500 dark:text-slate-400"
+              >
+                {profile.previousSemester || 'First semester entry'}
               </p>
             </div>
 
-            <div className="rounded-xl border border-rose-200/70 bg-white p-3.5 shadow-xs dark:border-rose-900/50 dark:bg-slate-900">
+            <div
+              className={`rounded-xl border bg-white p-3.5 shadow-xs dark:bg-slate-900 ${
+                profile.trendDirection === 'decreased'
+                  ? 'border-emerald-200/80 dark:border-emerald-900/50'
+                  : profile.trendDirection === 'increased'
+                    ? 'border-rose-200/80 dark:border-rose-900/50'
+                    : 'border-slate-200 dark:border-slate-800'
+              }`}
+            >
               <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
-                Outstanding Balance
+                Due Change (vs Prev.)
               </p>
-              <p className="mt-1 text-xl font-bold text-rose-700 font-mono-tabular dark:text-rose-400">
-                {formatBdtFull(profile.outstandingBalance)}
-              </p>
-              <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
-                {profile.overdueCount > 0
-                  ? `${profile.overdueCount} overdue`
-                  : `${profile.unpaidCount} unpaid`}
-              </p>
+              {profile.trendDirection === 'decreased' && (
+                <>
+                  <p className="mt-1 inline-flex items-center gap-1 text-lg font-bold text-emerald-700 font-mono-tabular dark:text-emerald-400">
+                    <TrendingDown className="h-4 w-4 shrink-0" />
+                    -{formatBdtFull(Math.abs(profile.trendDelta))} BDT
+                  </p>
+                  <p className="mt-0.5 text-[11px] font-semibold text-emerald-600 dark:text-emerald-400">
+                    Decreased{profile.trendPercent !== null ? ` by ${Math.abs(profile.trendPercent)}%` : ''}
+                  </p>
+                </>
+              )}
+              {profile.trendDirection === 'increased' && (
+                <>
+                  <p className="mt-1 inline-flex items-center gap-1 text-lg font-bold text-rose-700 font-mono-tabular dark:text-rose-400">
+                    <TrendingUp className="h-4 w-4 shrink-0" />
+                    +{formatBdtFull(Math.abs(profile.trendDelta))} BDT
+                  </p>
+                  <p className="mt-0.5 text-[11px] font-semibold text-rose-600 dark:text-rose-400">
+                    Increased{profile.trendPercent !== null ? ` by ${Math.abs(profile.trendPercent)}%` : ''}
+                  </p>
+                </>
+              )}
+              {profile.trendDirection === 'unchanged' && (
+                <>
+                  <p className="mt-1 inline-flex items-center gap-1 text-lg font-bold text-slate-700 font-mono-tabular dark:text-slate-300">
+                    <Minus className="h-4 w-4 shrink-0" />0 BDT
+                  </p>
+                  <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+                    No change from prev.
+                  </p>
+                </>
+              )}
+              {profile.trendDirection === 'baseline' && (
+                <>
+                  <p className="mt-1 text-lg font-bold text-slate-700 dark:text-slate-300">
+                    Baseline
+                  </p>
+                  <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+                    Need 2+ semesters
+                  </p>
+                </>
+              )}
             </div>
 
-            <div className="col-span-2 rounded-xl border border-indigo-200/70 bg-white p-3.5 shadow-xs sm:col-span-1 dark:border-indigo-900/50 dark:bg-slate-900">
+            <div className="col-span-2 rounded-xl border border-teal-200/70 bg-white p-3.5 shadow-xs sm:col-span-1 dark:border-teal-900/50 dark:bg-slate-900">
               <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
-                Fulfillment &amp; Trend
+                Latest Status
               </p>
-              <div className="mt-1 flex items-baseline gap-2">
-                <span className="text-2xl font-bold text-indigo-700 font-mono-tabular dark:text-indigo-400">
-                  {profile.paymentRate}%
-                </span>
-                {profile.trend === 'improving' && (
-                  <span className="inline-flex items-center gap-0.5 text-[11px] font-semibold text-emerald-600 dark:text-emerald-400">
-                    <TrendingDown className="h-3 w-3" /> Improving
-                  </span>
-                )}
-                {profile.trend === 'worsening' && (
-                  <span className="inline-flex items-center gap-0.5 text-[11px] font-semibold text-rose-600 dark:text-rose-400">
-                    <TrendingUp className="h-3 w-3" /> Higher due
-                  </span>
-                )}
-                {profile.trend === 'stable' && (
-                  <span className="inline-flex items-center gap-0.5 text-[11px] font-semibold text-slate-500 dark:text-slate-400">
-                    <Minus className="h-3 w-3" /> Steady
-                  </span>
-                )}
-              </div>
+              <p
+                className={`mt-1 text-xl font-bold ${
+                  profile.latestPay === 'Paid'
+                    ? 'text-teal-700 dark:text-teal-400'
+                    : profile.overdueCount > 0
+                      ? 'text-rose-600 dark:text-rose-400'
+                      : 'text-amber-700 dark:text-amber-400'
+                }`}
+              >
+                {profile.latestPay === 'Paid'
+                  ? 'Paid'
+                  : profile.overdueCount > 0
+                    ? `${profile.overdueCount} Overdue`
+                    : 'Due'}
+              </p>
               <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
-                {profile.approvedCount} approved · {profile.pendingCount} pending
+                {profile.paidCount} paid · {profile.unpaidCount} unpaid
               </p>
             </div>
           </div>
 
-          {/* Trend Chart */}
+          {/* Semester-wise Due Comparison Trend (Non-Cumulative) */}
           <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-xs sm:p-5 dark:border-slate-800 dark:bg-slate-900">
             <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
               <div>
@@ -266,26 +312,32 @@ export function StudentProfileModal({
                   Semester-wise Due &amp; Payment Trend
                 </h3>
                 <p className="text-xs text-slate-500 dark:text-slate-400">
-                  Comparing total committed due, paid, and remaining outstanding balance (BDT)
+                  Each semester&apos;s own due amount is shown separately (never added together) — comparing only how much the due decreased or increased from the previous semester.
                 </p>
               </div>
+              <div className="flex flex-wrap items-center gap-3 text-[11px] font-medium text-slate-600 dark:text-slate-300">
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="h-2.5 w-2.5 rounded-sm bg-indigo-500" />
+                  Baseline
+                </span>
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="h-2.5 w-2.5 rounded-sm bg-emerald-500" />
+                  Decreased
+                </span>
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="h-2.5 w-2.5 rounded-sm bg-rose-500" />
+                  Increased
+                </span>
+              </div>
             </div>
-            <div className="h-56 w-full">
+
+            <div className="h-60 w-full">
               <ResponsiveContainer width="100%" height="100%">
-                <AreaChart
+                <BarChart
                   data={profile.trendPoints}
-                  margin={{ top: 10, right: 16, left: 0, bottom: 0 }}
+                  margin={{ top: 24, right: 16, left: 4, bottom: 4 }}
+                  barCategoryGap="28%"
                 >
-                  <defs>
-                    <linearGradient id="studentDueGrad" x1="0" y1="0" x2="0" y2="1">
-                      <stop offset="5%" stopColor="#6366f1" stopOpacity={0.28} />
-                      <stop offset="95%" stopColor="#6366f1" stopOpacity={0.02} />
-                    </linearGradient>
-                    <linearGradient id="studentPaidGrad" x1="0" y1="0" x2="0" y2="1">
-                      <stop offset="5%" stopColor="#14b8a6" stopOpacity={0.28} />
-                      <stop offset="95%" stopColor="#14b8a6" stopOpacity={0.02} />
-                    </linearGradient>
-                  </defs>
                   <CartesianGrid strokeDasharray="3 3" stroke={gridColor} vertical={false} />
                   <XAxis
                     dataKey="label"
@@ -298,42 +350,163 @@ export function StudentProfileModal({
                     tick={{ fill: tickColor, fontSize: 11 }}
                     axisLine={false}
                     tickLine={false}
-                    width={52}
+                    width={54}
                   />
                   <Tooltip
-                    contentStyle={{
-                      backgroundColor: tooltipBg,
-                      borderColor: tooltipBorder,
-                      borderRadius: '10px',
-                      fontSize: '12px',
-                      boxShadow: '0 10px 25px -5px rgba(15, 23, 42, 0.15)',
+                    cursor={{ fill: isDark ? 'rgba(148,163,184,0.08)' : 'rgba(99,102,241,0.06)' }}
+                    content={({ active, payload }) => {
+                      if (!active || !payload || !payload.length) return null;
+                      const pt = payload[0].payload as (typeof profile.trendPoints)[number];
+                      return (
+                        <div
+                          className="rounded-xl border p-3 text-xs shadow-xl"
+                          style={{
+                            backgroundColor: tooltipBg,
+                            borderColor: tooltipBorder,
+                          }}
+                        >
+                          <p className="font-bold text-slate-900 dark:text-white">{pt.semester}</p>
+                          <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+                            Submitted: {pt.pdate} · {pt.status} · {pt.pay}
+                          </p>
+                          <div className="mt-2 space-y-1 border-t border-slate-200 pt-2 dark:border-slate-700">
+                            <p className="font-mono-tabular font-semibold text-slate-900 dark:text-white">
+                              This Semester Due: BDT {formatBdtFull(pt.totalDue)}
+                            </p>
+                            {pt.previousDue !== null && (
+                              <p className="font-mono-tabular text-slate-600 dark:text-slate-300">
+                                Previous Semester: BDT {formatBdtFull(pt.previousDue)}
+                              </p>
+                            )}
+                            {pt.changeDirection === 'decreased' && pt.delta !== null && (
+                              <p className="font-mono-tabular font-bold text-emerald-600 dark:text-emerald-400">
+                                ↓ Decreased by BDT {formatBdtFull(Math.abs(pt.delta))}
+                                {pt.deltaPct !== null ? ` (${pt.deltaPct}%)` : ''}
+                              </p>
+                            )}
+                            {pt.changeDirection === 'increased' && pt.delta !== null && (
+                              <p className="font-mono-tabular font-bold text-rose-600 dark:text-rose-400">
+                                ↑ Increased by BDT {formatBdtFull(Math.abs(pt.delta))}
+                                {pt.deltaPct !== null ? ` (+${pt.deltaPct}%)` : ''}
+                              </p>
+                            )}
+                            {pt.changeDirection === 'unchanged' && (
+                              <p className="font-semibold text-slate-500 dark:text-slate-400">
+                                No change from previous semester
+                              </p>
+                            )}
+                            {pt.changeDirection === 'baseline' && (
+                              <p className="font-semibold text-indigo-600 dark:text-sky-400">
+                                Baseline (first recorded semester)
+                              </p>
+                            )}
+                          </div>
+                        </div>
+                      );
                     }}
-                    formatter={(value: unknown, name: unknown) => [
-                      `BDT ${formatBdtFull(Number(value) || 0)}`,
-                      String(name),
-                    ]}
                   />
-                  <Area
-                    type="monotone"
-                    dataKey="totalDue"
-                    name="Total Due"
-                    stroke="#6366f1"
-                    strokeWidth={2.5}
-                    fill="url(#studentDueGrad)"
-                    dot={{ r: 4, fill: '#6366f1', strokeWidth: 2, stroke: '#fff' }}
-                  />
-                  <Area
-                    type="monotone"
-                    dataKey="paid"
-                    name="Paid"
-                    stroke="#14b8a6"
-                    strokeWidth={2}
-                    fill="url(#studentPaidGrad)"
-                    dot={{ r: 3.5, fill: '#14b8a6', strokeWidth: 2, stroke: '#fff' }}
-                  />
-                </AreaChart>
+                  <Bar dataKey="totalDue" radius={[8, 8, 0, 0]} maxBarSize={68}>
+                    {profile.trendPoints.map((pt) => (
+                      <Cell
+                        key={pt.recordId}
+                        fill={
+                          pt.changeDirection === 'decreased'
+                            ? '#10b981'
+                            : pt.changeDirection === 'increased'
+                              ? '#f43f5e'
+                              : pt.changeDirection === 'unchanged'
+                                ? '#64748b'
+                                : '#6366f1'
+                        }
+                      />
+                    ))}
+                    <LabelList
+                      dataKey="totalDue"
+                      position="top"
+                      formatter={(v: unknown) => `${formatBdtCompact(Number(v) || 0)}`}
+                      style={{
+                        fill: isDark ? '#e2e8f0' : '#1e293b',
+                        fontSize: 11,
+                        fontWeight: 700,
+                      }}
+                    />
+                  </Bar>
+                </BarChart>
               </ResponsiveContainer>
             </div>
+
+            {/* Semester-to-Semester Increase / Decrease Comparison Strip */}
+            {profile.trendPoints.length >= 2 ? (
+              <div className="mt-4 grid grid-cols-1 gap-2.5 border-t border-slate-200 pt-4 sm:grid-cols-2 dark:border-slate-800">
+                {profile.trendPoints.slice(1).map((pt, idx) => {
+                  const prev = profile.trendPoints[idx];
+                  const isDown = pt.changeDirection === 'decreased';
+                  const isUp = pt.changeDirection === 'increased';
+                  return (
+                    <div
+                      key={pt.recordId}
+                      className={`flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3.5 py-2.5 text-xs ${
+                        isDown
+                          ? 'border-emerald-200 bg-emerald-50/70 dark:border-emerald-900/60 dark:bg-emerald-950/30'
+                          : isUp
+                            ? 'border-rose-200 bg-rose-50/70 dark:border-rose-900/60 dark:bg-rose-950/30'
+                            : 'border-slate-200 bg-slate-50 dark:border-slate-800 dark:bg-slate-800/50'
+                      }`}
+                    >
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-1.5 font-semibold text-slate-800 dark:text-slate-100">
+                          <span>{prev.label}</span>
+                          <span className="font-mono-tabular text-slate-500 dark:text-slate-400">
+                            ({formatBdtFull(prev.totalDue)})
+                          </span>
+                          <ArrowRight className="h-3 w-3 shrink-0 text-slate-400" />
+                          <span>{pt.label}</span>
+                          <span className="font-mono-tabular text-slate-500 dark:text-slate-400">
+                            ({formatBdtFull(pt.totalDue)})
+                          </span>
+                        </div>
+                      </div>
+                      <span
+                        className={`inline-flex items-center gap-1 font-mono-tabular text-xs font-bold whitespace-nowrap ${
+                          isDown
+                            ? 'text-emerald-700 dark:text-emerald-400'
+                            : isUp
+                              ? 'text-rose-700 dark:text-rose-400'
+                              : 'text-slate-600 dark:text-slate-300'
+                        }`}
+                      >
+                        {isDown && (
+                          <>
+                            <TrendingDown className="h-3.5 w-3.5" />
+                            Decreased {formatBdtFull(Math.abs(pt.delta || 0))} BDT
+                            {pt.deltaPct !== null ? ` (${pt.deltaPct}%)` : ''}
+                          </>
+                        )}
+                        {isUp && (
+                          <>
+                            <TrendingUp className="h-3.5 w-3.5" />
+                            Increased {formatBdtFull(Math.abs(pt.delta || 0))} BDT
+                            {pt.deltaPct !== null ? ` (+${pt.deltaPct}%)` : ''}
+                          </>
+                        )}
+                        {!isDown && !isUp && (
+                          <>
+                            <Minus className="h-3.5 w-3.5" />
+                            No change (0 BDT)
+                          </>
+                        )}
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+            ) : (
+              <div className="mt-3 rounded-lg border border-dashed border-slate-200 bg-slate-50/70 px-3.5 py-2 text-xs text-slate-500 dark:border-slate-700 dark:bg-slate-800/40 dark:text-slate-400">
+                Only 1 semester recorded so far (baseline: BDT {formatBdtFull(profile.latestDue)}).
+                Once this student submits in another semester, the due increase or decrease will
+                appear here automatically.
+              </div>
+            )}
           </div>
 
           {/* Complete Semester-wise Due History Table */}
@@ -354,6 +527,7 @@ export function StudentProfileModal({
                     <th className="px-4 py-2.5 whitespace-nowrap">Semester</th>
                     <th className="px-3 py-2.5 whitespace-nowrap">Submitted</th>
                     <th className="px-3 py-2.5 text-right whitespace-nowrap">Due Amount</th>
+                    <th className="px-3 py-2.5 whitespace-nowrap">vs Prev. Sem</th>
                     <th className="px-3 py-2.5 whitespace-nowrap">Deadline</th>
                     <th className="px-3 py-2.5 whitespace-nowrap">Approval</th>
                     <th className="px-3 py-2.5 whitespace-nowrap">Payment</th>
@@ -400,6 +574,41 @@ export function StudentProfileModal({
                               </button>
                             )}
                           </span>
+                        </td>
+                        <td className="px-3 py-3 font-mono-tabular whitespace-nowrap">
+                          {(() => {
+                            const ch = profile.changeByRecordId[r.id];
+                            if (!ch || ch.changeDirection === 'baseline') {
+                              return (
+                                <span className="inline-block rounded-md bg-indigo-50 px-2 py-0.5 text-[11px] font-semibold text-indigo-700 dark:bg-indigo-950/60 dark:text-sky-300">
+                                  Baseline
+                                </span>
+                              );
+                            }
+                            if (ch.changeDirection === 'decreased') {
+                              return (
+                                <span className="inline-flex items-center gap-1 rounded-md bg-emerald-50 px-2 py-0.5 text-[11px] font-bold text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300">
+                                  <TrendingDown className="h-3 w-3" />
+                                  -{formatBdtFull(Math.abs(ch.delta || 0))} BDT
+                                  {ch.deltaPct !== null ? ` (${ch.deltaPct}%)` : ''}
+                                </span>
+                              );
+                            }
+                            if (ch.changeDirection === 'increased') {
+                              return (
+                                <span className="inline-flex items-center gap-1 rounded-md bg-rose-50 px-2 py-0.5 text-[11px] font-bold text-rose-700 dark:bg-rose-950/60 dark:text-rose-300">
+                                  <TrendingUp className="h-3 w-3" />
+                                  +{formatBdtFull(Math.abs(ch.delta || 0))} BDT
+                                  {ch.deltaPct !== null ? ` (+${ch.deltaPct}%)` : ''}
+                                </span>
+                              );
+                            }
+                            return (
+                              <span className="inline-flex items-center gap-1 rounded-md bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-600 dark:bg-slate-800 dark:text-slate-300">
+                                <Minus className="h-3 w-3" />0 BDT
+                              </span>
+                            );
+                          })()}
                         </td>
                         <td className="px-3 py-3 font-mono-tabular whitespace-nowrap">
                           <span

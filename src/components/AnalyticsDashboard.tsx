@@ -275,7 +275,7 @@ export function AnalyticsDashboard({
                         <span className="ml-2 text-slate-500 dark:text-slate-400">{s.dept}</span>
                       </div>
                       <span className="font-mono-tabular font-semibold text-rose-600 dark:text-rose-400">
-                        {formatBdtCompact(s.outstandingBalance)} due
+                        {formatBdtCompact(s.latestDue)} latest
                       </span>
                     </button>
                   ))}
@@ -851,12 +851,26 @@ export function AnalyticsDashboard({
                     </div>
                     <div className="shrink-0 text-right">
                       <p className="font-mono-tabular text-xs font-bold text-slate-900 dark:text-slate-100">
-                        {formatBdtFull(s.outstandingBalance)} BDT
+                        {formatBdtFull(s.latestDue)} BDT
                       </p>
-                      <p className="text-[10px] text-slate-500 dark:text-slate-400">
-                        {s.outstandingBalance === 0
-                          ? 'Cleared'
-                          : `${s.paymentRate}% paid`}
+                      <p
+                        className={`text-[10px] font-semibold ${
+                          s.trendDirection === 'decreased'
+                            ? 'text-emerald-600 dark:text-emerald-400'
+                            : s.trendDirection === 'increased'
+                              ? 'text-rose-600 dark:text-rose-400'
+                              : 'text-slate-500 dark:text-slate-400'
+                        }`}
+                      >
+                        {s.trendDirection === 'decreased'
+                          ? `↓ -${formatBdtCompact(Math.abs(s.trendDelta))} vs prev.`
+                          : s.trendDirection === 'increased'
+                            ? `↑ +${formatBdtCompact(Math.abs(s.trendDelta))} vs prev.`
+                            : s.trendDirection === 'unchanged'
+                              ? 'No change'
+                              : s.latestPay === 'Paid'
+                                ? 'Paid'
+                                : 'Latest sem'}
                       </p>
                     </div>
                   </li>

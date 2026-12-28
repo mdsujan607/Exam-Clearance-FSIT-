@@ -46,10 +46,10 @@ export function StudentHistoryDirectory({
       );
     });
     return [...list].sort((a, b) => {
-      if (sortBy === 'applications') return b.totalApplications - a.totalApplications || b.totalDue - a.totalDue;
-      if (sortBy === 'totalDue') return b.totalDue - a.totalDue;
+      if (sortBy === 'applications') return b.totalApplications - a.totalApplications || b.latestDue - a.latestDue;
+      if (sortBy === 'totalDue') return b.latestDue - a.latestDue;
       if (sortBy === 'id') return a.studentId.localeCompare(b.studentId);
-      return b.outstandingBalance - a.outstandingBalance || b.totalDue - a.totalDue;
+      return b.latestOutstanding - a.latestOutstanding || b.latestDue - a.latestDue;
     });
   }, [allSummaries, search, deptFilter, sortBy]);
 
@@ -133,8 +133,8 @@ export function StudentHistoryDirectory({
             onChange={(e) => setSortBy(e.target.value as SortKey)}
             className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-800 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
           >
-            <option value="outstanding">Sort: Highest Outstanding</option>
-            <option value="totalDue">Sort: Highest Total Due</option>
+            <option value="outstanding">Sort: Latest Unpaid Due</option>
+            <option value="totalDue">Sort: Highest Latest Due</option>
             <option value="applications">Sort: Most Applications</option>
             <option value="id">Sort: Student ID (A–Z)</option>
           </select>
@@ -178,26 +178,40 @@ export function StudentHistoryDirectory({
                 <div className="mt-4 grid grid-cols-3 gap-2 rounded-xl bg-slate-50 p-3 dark:bg-slate-800/60">
                   <div>
                     <p className="text-[10px] font-medium text-slate-500 dark:text-slate-400">
-                      Total Due
+                      Prev. Due
                     </p>
-                    <p className="mt-0.5 font-mono-tabular text-xs font-bold text-slate-900 dark:text-white">
-                      {formatBdtFull(s.totalDue)}
-                    </p>
-                  </div>
-                  <div>
-                    <p className="text-[10px] font-medium text-slate-500 dark:text-slate-400">
-                      Paid
-                    </p>
-                    <p className="mt-0.5 font-mono-tabular text-xs font-bold text-teal-700 dark:text-teal-400">
-                      {formatBdtFull(s.totalPaid)}
+                    <p className="mt-0.5 font-mono-tabular text-xs font-bold text-slate-700 dark:text-slate-300">
+                      {s.previousDue !== null ? formatBdtFull(s.previousDue) : '—'}
                     </p>
                   </div>
                   <div>
                     <p className="text-[10px] font-medium text-slate-500 dark:text-slate-400">
-                      Outstanding
+                      Latest Due
                     </p>
-                    <p className="mt-0.5 font-mono-tabular text-xs font-bold text-rose-600 dark:text-rose-400">
-                      {formatBdtFull(s.outstandingBalance)}
+                    <p className="mt-0.5 font-mono-tabular text-xs font-bold text-indigo-700 dark:text-sky-300">
+                      {formatBdtFull(s.latestDue)}
+                    </p>
+                  </div>
+                  <div>
+                    <p className="text-[10px] font-medium text-slate-500 dark:text-slate-400">
+                      Change
+                    </p>
+                    <p
+                      className={`mt-0.5 font-mono-tabular text-xs font-bold ${
+                        s.trendDirection === 'decreased'
+                          ? 'text-emerald-600 dark:text-emerald-400'
+                          : s.trendDirection === 'increased'
+                            ? 'text-rose-600 dark:text-rose-400'
+                            : 'text-slate-500 dark:text-slate-400'
+                      }`}
+                    >
+                      {s.trendDirection === 'decreased'
+                        ? `-${formatBdtFull(Math.abs(s.trendDelta))}`
+                        : s.trendDirection === 'increased'
+                          ? `+${formatBdtFull(Math.abs(s.trendDelta))}`
+                          : s.trendDirection === 'unchanged'
+                            ? '0'
+                            : 'Base'}
                     </p>
                   </div>
                 </div>
@@ -209,24 +223,24 @@ export function StudentHistoryDirectory({
                   {s.semestersCount} semester{s.semestersCount === 1 ? '' : 's'}
                 </span>
                 <span className="inline-flex items-center gap-1 font-semibold">
-                  {s.overdueCount > 0 ? (
-                    <span className="text-rose-600 dark:text-rose-400">
-                      {s.overdueCount} overdue
-                    </span>
-                  ) : s.trend === 'improving' ? (
+                  {s.trendDirection === 'decreased' ? (
                     <span className="inline-flex items-center gap-0.5 text-emerald-600 dark:text-emerald-400">
-                      <TrendingDown className="h-3 w-3" /> Improving
+                      <TrendingDown className="h-3 w-3" /> Decreased
+                      {s.trendPercent !== null ? ` ${Math.abs(s.trendPercent)}%` : ''}
                     </span>
-                  ) : s.trend === 'worsening' ? (
+                  ) : s.trendDirection === 'increased' ? (
                     <span className="inline-flex items-center gap-0.5 text-rose-600 dark:text-rose-400">
-                      <TrendingUp className="h-3 w-3" /> Rising due
+                      <TrendingUp className="h-3 w-3" /> Increased
+                      {s.trendPercent !== null ? ` ${Math.abs(s.trendPercent)}%` : ''}
                     </span>
-                  ) : s.trend === 'stable' ? (
+                  ) : s.trendDirection === 'unchanged' ? (
                     <span className="inline-flex items-center gap-0.5 text-slate-500">
-                      <Minus className="h-3 w-3" /> Steady
+                      <Minus className="h-3 w-3" /> Unchanged
                     </span>
                   ) : (
-                    <span className="text-indigo-600 dark:text-indigo-400">{s.paymentRate}% paid</span>
+                    <span className="text-indigo-600 dark:text-indigo-400">
+                      {s.latestPay === 'Paid' ? 'Paid' : 'First semester'}
+                    </span>
                   )}
                 </span>
               </div>
