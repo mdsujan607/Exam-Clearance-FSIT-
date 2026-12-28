@@ -73,7 +73,9 @@ export function parseSemesterInfo(
   const sortKey = numericYear * 10 + TERM_ORDER[term];
 
   let shortLabel = raw;
-  if (raw.length > 22) {
+  if (term !== 'Other' && /^\d{4}$/.test(year)) {
+    const termShort =
+      term === 'Spring' ? 'Sp' : term === 'Summer' ? 'Su' : term === 'Fall' ? 'Fa' : term;
     const bracketTag = raw.match(/[\[(]([^\]\)]+)[\])]/);
     const shortTag = bracketTag
       ? bracketTag[1]
@@ -81,11 +83,16 @@ export function parseSemesterInfo(
           .replace(/mid\s*term/i, 'Mid')
           .replace(/registration/i, 'Reg.')
           .trim()
-      : '';
-    shortLabel =
-      term !== 'Other' && /^\d{4}$/.test(year)
-        ? `${term} '${year.slice(2)}${shortTag ? ` ${shortTag}` : ''}`
-        : `${raw.slice(0, 20)}…`;
+      : /\bfinal\b/i.test(raw)
+        ? 'Final'
+        : /\bmid\b/i.test(raw)
+          ? 'Mid'
+          : /\breg(istration)?\b/i.test(raw)
+            ? 'Reg.'
+            : '';
+    shortLabel = `${termShort}'${year.slice(2)}${shortTag ? ` ${shortTag}` : ''}`;
+  } else if (raw.length > 18) {
+    shortLabel = `${raw.slice(0, 16)}…`;
   }
 
   return { raw, term, year, shortLabel, sortKey };
