@@ -514,7 +514,7 @@ export function AdminConsoleView({
         user?: AdminSessionUser;
         error?: string;
       };
-      if (!res.ok || !data.ok || !data.token || !data.user) {
+      if (!res.ok || !data.token || !data.user) {
         const failedEmail = (user.email || '').toLowerCase();
         setDeniedEmail(failedEmail);
         setAuthError(

@@ -2459,6 +2459,7 @@ async function startServer() {
 
     setAdminSessionCookie(res, result.session.token);
     res.json({
+      ok: true,
       token: result.session.token,
       expiresAt: result.session.expiresAt,
       user: result.user,
