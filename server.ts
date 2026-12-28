@@ -7,10 +7,17 @@ import { createServer as createViteServer } from 'vite';
 import {
   DEPTS,
   SEMESTER_PRESETS,
+  type ActivityCategory,
+  type ActivityLogEntry,
   type AdminActionType,
+  type AdminSessionUser,
   type DeptCode,
+  type DeptScope,
   type EmailLogEntry,
   type PermissionRecord,
+  type PortalRole,
+  type PortalUser,
+  type PortalUserStatus,
   type SheetSettings,
 } from './src/types.ts';
 import {
@@ -29,6 +36,32 @@ const ADMIN_COOKIE_MAX_AGE_SEC = 30 * 24 * 60 * 60;
 
 const DEFAULT_BACKUP_EMAIL =
   process.env.ADMIN_EMAIL?.trim() || 'deanoffice-fsit@daffodilvarsity.edu.bd';
+const PRIMARY_SUPER_ADMIN_EMAILS: ReadonlyArray<{ email: string; name: string }> = [
+  {
+    email: 'deanoffice-fsit@daffodilvarsity.edu.bd',
+    name: 'Primary Institutional Administrator',
+  },
+  {
+    email: 'mdsujan607@gmail.com',
+    name: 'Primary Institutional Administrator',
+  },
+];
+const PRIMARY_SUPER_ADMIN_SET = new Set(PRIMARY_SUPER_ADMIN_EMAILS.map((u) => u.email));
+const MAX_ACTIVITY_LOGS = 1500;
+const FIREBASE_PROJECT_ID = (() => {
+  const fromEnv = process.env.FIREBASE_PROJECT_ID?.trim();
+  if (fromEnv) return fromEnv;
+  try {
+    const raw = fs.readFileSync(path.resolve(process.cwd(), 'firebase-applet-config.json'), 'utf8');
+    const parsed = JSON.parse(raw) as { projectId?: string };
+    if (parsed.projectId?.trim()) return parsed.projectId.trim();
+  } catch {
+    // fallback below
+  }
+  return 'gen-lang-client-0615706190';
+})();
+const GOOGLE_CERTS_URL =
+  'https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com';
 const DEFAULT_SHEET_ID = '1yXHqBalriycyyW6Ow3WSj-4pWKz0N72ZtbWX6BwWI0k';
 const DEFAULT_SHEET_NAME = 'Exam Permission';
 const DEFAULT_DRIVE_FOLDER_ID =
@@ -102,8 +135,12 @@ interface StoreData {
   lastAutoReminderDate: string | null;
   emailTemplate?: string | null;
   deletedKeys?: string[];
+  portalUsers: PortalUser[];
+  activityLogs: ActivityLogEntry[];
   sheetSettings: SheetSettings;
 }
+
+type AuthedRequest = Request & { adminUser?: AdminSessionUser };
 
 const DATA_DIR = path.resolve(process.cwd(), 'data');
 const UPLOADS_DIR = path.resolve(DATA_DIR, 'uploads');
@@ -299,6 +336,118 @@ function defaultSheetSettings(): SheetSettings {
   };
 }
 
+function ensurePrimarySuperAdmins(input: unknown): PortalUser[] {
+  const existing = Array.isArray(input) ? (input as PortalUser[]) : [];
+  const byEmail = new Map<string, PortalUser>();
+  for (const item of existing) {
+    if (!item || typeof item.email !== 'string') continue;
+    const email = item.email.trim().toLowerCase();
+    if (!email || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) continue;
+    if (PRIMARY_SUPER_ADMIN_SET.has(email)) {
+      byEmail.set(email, {
+        id: `super-${email}`,
+        email,
+        name:
+          PRIMARY_SUPER_ADMIN_EMAILS.find((p) => p.email === email)?.name ||
+          'Primary Institutional Administrator',
+        department: 'ALL',
+        role: 'super_admin',
+        status: 'Active',
+        protected: true,
+        createdAt: typeof item.createdAt === 'string' && item.createdAt ? item.createdAt : 'System',
+        lastLoginAt: typeof item.lastLoginAt === 'string' ? item.lastLoginAt : null,
+      });
+      continue;
+    }
+    const rawDept = typeof item.department === 'string' ? item.department.trim().toUpperCase() : '';
+    const dept: DeptScope =
+      rawDept === 'ALL' || (DEPTS as readonly string[]).includes(rawDept)
+        ? (rawDept as DeptScope)
+        : 'ALL';
+    const role: PortalRole = item.role === 'admin' ? 'admin' : 'viewer';
+    const status: PortalUserStatus = item.status === 'Revoked' ? 'Revoked' : 'Active';
+    byEmail.set(email, {
+      id: typeof item.id === 'string' && item.id ? item.id : crypto.randomUUID(),
+      email,
+      name: typeof item.name === 'string' ? item.name.trim() : '',
+      department: dept,
+      role,
+      status,
+      protected: false,
+      addedBy: typeof item.addedBy === 'string' ? item.addedBy : undefined,
+      createdAt:
+        typeof item.createdAt === 'string' && item.createdAt ? item.createdAt : formatDhakaTimestamp(),
+      updatedAt: typeof item.updatedAt === 'string' ? item.updatedAt : undefined,
+      lastLoginAt: typeof item.lastLoginAt === 'string' ? item.lastLoginAt : null,
+    });
+  }
+
+  const ordered: PortalUser[] = [];
+  for (const primary of PRIMARY_SUPER_ADMIN_EMAILS) {
+    const found = byEmail.get(primary.email);
+    ordered.push(
+      found || {
+        id: `super-${primary.email}`,
+        email: primary.email,
+        name: primary.name,
+        department: 'ALL',
+        role: 'super_admin',
+        status: 'Active',
+        protected: true,
+        createdAt: 'System',
+        lastLoginAt: null,
+      },
+    );
+    byEmail.delete(primary.email);
+  }
+  for (const user of byEmail.values()) {
+    ordered.push(user);
+  }
+  return ordered;
+}
+
+function appendActivityLog(
+  store: StoreData,
+  entry: Omit<ActivityLogEntry, 'id' | 'timestamp' | 'isoTime'>,
+): ActivityLogEntry {
+  const log: ActivityLogEntry = {
+    id: crypto.randomUUID(),
+    timestamp: formatDhakaTimestamp(),
+    isoTime: new Date().toISOString(),
+    ...entry,
+  };
+  if (!Array.isArray(store.activityLogs)) {
+    store.activityLogs = [];
+  }
+  store.activityLogs.unshift(log);
+  if (store.activityLogs.length > MAX_ACTIVITY_LOGS) {
+    store.activityLogs = store.activityLogs.slice(0, MAX_ACTIVITY_LOGS);
+  }
+  return log;
+}
+
+function logUserActivity(
+  store: StoreData,
+  user: AdminSessionUser | undefined,
+  category: ActivityCategory,
+  action: string,
+  target: string,
+  details: string,
+  dept?: DeptCode,
+): void {
+  appendActivityLog(store, {
+    actorEmail: user?.email || 'system',
+    actorName: user?.name || (user?.email ? user.email.split('@')[0] : 'System'),
+    actorRole: user?.role || 'system',
+    actorDept: user?.department || 'SYSTEM',
+    category,
+    action,
+    target,
+    ...(dept ? { dept } : {}),
+    details,
+  });
+}
+
 function readStore(): StoreData {
   if (!fs.existsSync(DATA_DIR)) {
     fs.mkdirSync(DATA_DIR, { recursive: true });
@@ -309,6 +458,9 @@ function readStore(): StoreData {
       records: [],
       emails: [],
       lastAutoReminderDate: null,
+      deletedKeys: [],
+      portalUsers: ensurePrimarySuperAdmins([]),
+      activityLogs: [],
       sheetSettings: defaultSheetSettings(),
     };
     writeStore(initial);
@@ -329,6 +481,11 @@ function readStore(): StoreData {
         typeof parsed.emailTemplate === 'string' && parsed.emailTemplate.trim()
           ? parsed.emailTemplate.trim()
           : null,
+      deletedKeys: Array.isArray(parsed.deletedKeys)
+        ? parsed.deletedKeys.filter((k): k is string => typeof k === 'string')
+        : [],
+      portalUsers: ensurePrimarySuperAdmins(parsed.portalUsers),
+      activityLogs: Array.isArray(parsed.activityLogs) ? parsed.activityLogs : [],
       sheetSettings: {
         backupEmail:
           typeof s?.backupEmail === 'string' && s.backupEmail.trim()
@@ -383,6 +540,9 @@ function readStore(): StoreData {
       records: [],
       emails: [],
       lastAutoReminderDate: null,
+      deletedKeys: [],
+      portalUsers: ensurePrimarySuperAdmins([]),
+      activityLogs: [],
       sheetSettings: defaultSheetSettings(),
     };
   }
@@ -480,10 +640,160 @@ function getLockState() {
   return { locked: false, retryAfterSeconds: 0 };
 }
 
-function signToken(): { token: string; expiresAt: number } {
+let googleCertCache: { certs: Record<string, string>; expiresAt: number } | null = null;
+
+async function fetchGooglePublicCerts(forceRefresh = false): Promise<Record<string, string>> {
+  if (!forceRefresh && googleCertCache && Date.now() < googleCertCache.expiresAt) {
+    return googleCertCache.certs;
+  }
+  const resp = await fetch(GOOGLE_CERTS_URL);
+  if (!resp.ok) {
+    throw new Error('Unable to download Google verification certificates.');
+  }
+  const certs = (await resp.json()) as Record<string, string>;
+  const cacheControl = resp.headers.get('cache-control') || '';
+  const maxAgeMatch = cacheControl.match(/max-age=(\d+)/i);
+  const ttlSec = maxAgeMatch ? Math.max(60, Math.min(86400, Number(maxAgeMatch[1]))) : 3600;
+  googleCertCache = { certs, expiresAt: Date.now() + ttlSec * 1000 };
+  return certs;
+}
+
+async function verifyGoogleFirebaseIdToken(idToken: string): Promise<{
+  email: string;
+  name: string;
+  uid: string;
+}> {
+  const parts = idToken.split('.');
+  if (parts.length !== 3) {
+    throw new Error('Invalid Google verification token format.');
+  }
+  const [headerB64, payloadB64, signatureB64] = parts;
+  let header: { alg?: string; kid?: string };
+  let payload: {
+    aud?: string;
+    iss?: string;
+    sub?: string;
+    exp?: number;
+    iat?: number;
+    auth_time?: number;
+    email?: string;
+    email_verified?: boolean;
+    name?: string;
+  };
+  try {
+    header = JSON.parse(Buffer.from(headerB64, 'base64url').toString('utf8'));
+    payload = JSON.parse(Buffer.from(payloadB64, 'base64url').toString('utf8'));
+  } catch {
+    throw new Error('Unable to decode Google verification token.');
+  }
+  if (header.alg !== 'RS256' || !header.kid) {
+    throw new Error('Unsupported Google verification token algorithm.');
+  }
+  let certs = await fetchGooglePublicCerts(false);
+  let cert = certs[header.kid];
+  if (!cert) {
+    certs = await fetchGooglePublicCerts(true);
+    cert = certs[header.kid];
+  }
+  if (!cert) {
+    throw new Error('Google verification key not found.');
+  }
+  const verifier = crypto.createVerify('RSA-SHA256');
+  verifier.update(`${headerB64}.${payloadB64}`);
+  verifier.end();
+  const signatureOk = verifier.verify(cert, Buffer.from(signatureB64, 'base64url'));
+  if (!signatureOk) {
+    throw new Error('Invalid Google verification signature.');
+  }
+
+  const nowSec = Math.floor(Date.now() / 1000);
+  const expectedIssuer = `https://securetoken.google.com/${FIREBASE_PROJECT_ID}`;
+  if (payload.aud !== FIREBASE_PROJECT_ID) {
+    throw new Error('Google token audience mismatch.');
+  }
+  if (payload.iss !== expectedIssuer) {
+    throw new Error('Google token issuer mismatch.');
+  }
+  if (typeof payload.exp !== 'number' || payload.exp <= nowSec) {
+    throw new Error('Google verification token expired. Please sign in again.');
+  }
+  if (typeof payload.iat === 'number' && payload.iat > nowSec + 120) {
+    throw new Error('Google token issued-at timestamp is invalid.');
+  }
+  if (typeof payload.auth_time === 'number' && payload.auth_time > nowSec + 120) {
+    throw new Error('Google token auth timestamp is invalid.');
+  }
+  if (typeof payload.sub !== 'string' || !payload.sub) {
+    throw new Error('Google token subject is missing.');
+  }
+  if (typeof payload.email !== 'string' || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(payload.email)) {
+    throw new Error('Google account email is missing or invalid.');
+  }
+  if (payload.email_verified !== true) {
+    throw new Error('Your Google email address must be verified before signing in.');
+  }
+  return {
+    email: payload.email.trim().toLowerCase(),
+    name: typeof payload.name === 'string' ? payload.name.trim() : '',
+    uid: payload.sub,
+  };
+}
+
+function resolveLivePortalUser(store: StoreData, rawEmail: string): AdminSessionUser | null {
+  const email = rawEmail.trim().toLowerCase();
+  if (!email) return null;
+  if (PRIMARY_SUPER_ADMIN_SET.has(email)) {
+    const primary = PRIMARY_SUPER_ADMIN_EMAILS.find((u) => u.email === email);
+    return {
+      id: `super-${email}`,
+      email,
+      name: primary?.name || 'Primary Institutional Administrator',
+      department: 'ALL',
+      role: 'super_admin',
+      isSuperAdmin: true,
+    };
+  }
+  const found = (store.portalUsers || []).find(
+    (u) => u.email.trim().toLowerCase() === email && u.status === 'Active',
+  );
+  if (!found) return null;
+  return {
+    id: found.id,
+    email: found.email.trim().toLowerCase(),
+    name: found.name || found.email.split('@')[0],
+    department: found.department,
+    role: found.role === 'admin' ? 'admin' : 'viewer',
+    isSuperAdmin: false,
+  };
+}
+
+function canAccessDept(user: AdminSessionUser | undefined, dept: DeptCode | undefined): boolean {
+  if (!user) return false;
+  if (user.isSuperAdmin || user.department === 'ALL') return true;
+  if (!dept) return false;
+  return user.department === dept;
+}
+
+function isAllDeptAdmin(user: AdminSessionUser | undefined): boolean {
+  if (!user) return false;
+  return user.isSuperAdmin || (user.role === 'admin' && user.department === 'ALL');
+}
+
+function canManageUsers(user: AdminSessionUser | undefined): boolean {
+  if (!user) return false;
+  return user.isSuperAdmin || user.role === 'admin';
+}
+
+function signToken(user: AdminSessionUser): { token: string; expiresAt: number } {
   const expiresAt = Date.now() + TOKEN_TTL_MS;
   const payload = Buffer.from(
-    JSON.stringify({ role: 'admin', exp: expiresAt, nonce: crypto.randomBytes(8).toString('hex') }),
+    JSON.stringify({
+      email: user.email,
+      role: user.role,
+      department: user.department,
+      exp: expiresAt,
+      nonce: crypto.randomBytes(8).toString('hex'),
+    }),
   ).toString('base64url');
   const sig = crypto.createHmac('sha256', SESSION_SECRET).update(payload).digest('base64url');
   return { token: `${payload}.${sig}`, expiresAt };
@@ -529,7 +839,7 @@ function clearAdminSessionCookie(res: Response): void {
   res.setHeader('Set-Cookie', attrs.join('; '));
 }
 
-function getTokenExpiry(token: string): number | null {
+function parseSessionToken(token: string): { email: string; exp: number } | null {
   const parts = token.split('.');
   if (parts.length !== 2) return null;
   const [payload, sig] = parts;
@@ -540,20 +850,21 @@ function getTokenExpiry(token: string): number | null {
   if (!timingSafeEqualsText(sig, expectedSig)) return null;
   try {
     const parsed = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8')) as {
-      role?: string;
+      email?: string;
       exp?: number;
     };
-    if (parsed.role === 'admin' && typeof parsed.exp === 'number' && parsed.exp > Date.now()) {
-      return parsed.exp;
+    if (
+      typeof parsed.email === 'string' &&
+      parsed.email.includes('@') &&
+      typeof parsed.exp === 'number' &&
+      parsed.exp > Date.now()
+    ) {
+      return { email: parsed.email.trim().toLowerCase(), exp: parsed.exp };
     }
     return null;
   } catch {
     return null;
   }
-}
-
-function verifyToken(token: string): boolean {
-  return getTokenExpiry(token) !== null;
 }
 
 function hasValidSameOrigin(req: Request): boolean {
@@ -570,31 +881,75 @@ function hasValidSameOrigin(req: Request): boolean {
   }
 }
 
-function requireAdmin(req: Request, res: Response, next: NextFunction) {
+function resolveRequestSession(req: Request): {
+  user: AdminSessionUser;
+  expiresAt: number;
+  usedCookie: boolean;
+} | null {
   const auth = req.headers.authorization || '';
   const bearer = auth.startsWith('Bearer ') ? auth.slice(7).trim() : '';
-  if (bearer && bearer !== 'cookie') {
-    if (verifyToken(bearer)) {
-      next();
-      return;
-    }
-    res.status(401).json({ error: 'Unauthorized. Please log in with your Admin PIN.' });
+  const usedCookie = !(bearer && bearer !== 'cookie');
+  const candidate = usedCookie
+    ? parseCookieHeader(req.headers.cookie, ADMIN_COOKIE_NAME)
+    : bearer;
+  if (!candidate) return null;
+  const parsed = parseSessionToken(candidate);
+  if (!parsed) return null;
+  const store = readStore();
+  const user = resolveLivePortalUser(store, parsed.email);
+  if (!user) return null;
+  return { user, expiresAt: parsed.exp, usedCookie };
+}
+
+function requireAdmin(req: AuthedRequest, res: Response, next: NextFunction) {
+  const session = resolveRequestSession(req);
+  if (!session) {
+    res.status(401).json({
+      error: 'Unauthorized. Please sign in with an authorized Google account.',
+    });
     return;
   }
-
-  const cookieToken = parseCookieHeader(req.headers.cookie, ADMIN_COOKIE_NAME);
-  if (!cookieToken || !verifyToken(cookieToken)) {
-    res.status(401).json({ error: 'Unauthorized. Please log in with your Admin PIN.' });
-    return;
-  }
-
-  if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method.toUpperCase())) {
+  if (
+    session.usedCookie &&
+    ['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method.toUpperCase())
+  ) {
     if (!hasValidSameOrigin(req)) {
       res.status(403).json({ error: 'Invalid request origin.' });
       return;
     }
   }
+  req.adminUser = session.user;
+  next();
+}
 
+function requireWriter(req: AuthedRequest, res: Response, next: NextFunction) {
+  const user = req.adminUser;
+  if (!user || user.role === 'viewer') {
+    res.status(403).json({
+      error: 'Read-only Viewer access: you do not have permission to make changes.',
+    });
+    return;
+  }
+  next();
+}
+
+function requireAllDeptAdmin(req: AuthedRequest, res: Response, next: NextFunction) {
+  if (!isAllDeptAdmin(req.adminUser)) {
+    res.status(403).json({
+      error: 'This action requires All Departments Administrator or Super Admin access.',
+    });
+    return;
+  }
+  next();
+}
+
+function requireUserManager(req: AuthedRequest, res: Response, next: NextFunction) {
+  if (!canManageUsers(req.adminUser)) {
+    res.status(403).json({
+      error: 'Only Administrators can manage authorized portal users.',
+    });
+    return;
+  }
   next();
 }
 
@@ -1728,6 +2083,7 @@ function executeReminders(
       }),
       kind: 'reminder',
       studentId: rec.studentId,
+      dept: rec.dept,
     });
 
     rec.remind = todayIso;
@@ -1957,6 +2313,17 @@ async function startServer() {
           sheetSynced: false,
         };
         store.records.push(record);
+        appendActivityLog(store, {
+          actorEmail: email,
+          actorName: `Student ${studentId}`,
+          actorRole: 'student',
+          actorDept: 'STUDENT',
+          category: 'student',
+          action: 'Student Submitted',
+          target: studentId,
+          dept,
+          details: `Submitted request for ${record.semesterName} (${dept}), Due: ${due} BDT, Commitment: ${dueDate}${savedPdf ? ', PDF attached' : ''}.`,
+        });
         writeStore(store);
         return {
           ok: true,
@@ -2005,118 +2372,141 @@ async function startServer() {
   });
 
   app.get('/api/admin/auth-status', (_req, res) => {
-    const envPin = process.env.ADMIN_PIN?.trim() || '';
-    const store = readStore();
-    const lock = getLockState();
     res.json({
-      pinConfigured: Boolean(envPin || store.adminPinHash),
-      usingEnvPin: Boolean(envPin),
-      locked: lock.locked,
-      retryAfterSeconds: lock.retryAfterSeconds,
+      pinConfigured: false,
+      usingEnvPin: false,
+      locked: false,
+      retryAfterSeconds: 0,
+      googleLoginRequired: true,
+      primaryAdmins: PRIMARY_SUPER_ADMIN_EMAILS.map((u) => u.email),
     });
   });
 
   app.get('/api/admin/session', (req, res) => {
-    const auth = req.headers.authorization || '';
-    const bearer = auth.startsWith('Bearer ') ? auth.slice(7).trim() : '';
-    const candidate =
-      bearer && bearer !== 'cookie'
-        ? bearer
-        : parseCookieHeader(req.headers.cookie, ADMIN_COOKIE_NAME);
-    const expiresAt = candidate ? getTokenExpiry(candidate) : null;
-    if (!expiresAt) {
-      res.json({ authenticated: false, expiresAt: null });
+    const session = resolveRequestSession(req);
+    if (!session) {
+      res.json({ authenticated: false, expiresAt: null, user: null });
       return;
     }
-    res.json({ authenticated: true, expiresAt });
+    res.json({
+      authenticated: true,
+      expiresAt: session.expiresAt,
+      user: session.user,
+    });
   });
 
-  app.post('/api/admin/logout', (_req, res) => {
+  app.post('/api/admin/google-login', async (req, res) => {
+    const idToken = typeof req.body?.idToken === 'string' ? req.body.idToken.trim() : '';
+    if (!idToken) {
+      res.status(400).json({ error: 'Missing Google verification token.' });
+      return;
+    }
+    let verified: { email: string; name: string; uid: string };
+    try {
+      verified = await verifyGoogleFirebaseIdToken(idToken);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Google email verification failed.';
+      res.status(401).json({ error: msg });
+      return;
+    }
+
+    const result = await withLock(() => {
+      const store = readStore();
+      const user = resolveLivePortalUser(store, verified.email);
+      if (!user) {
+        appendActivityLog(store, {
+          actorEmail: verified.email,
+          actorName: verified.name || verified.email,
+          actorRole: 'viewer',
+          actorDept: 'SYSTEM',
+          category: 'auth',
+          action: 'Access Denied',
+          target: verified.email,
+          details: 'Attempted Google Sign-In with an unauthorized or revoked email address.',
+        });
+        writeStore(store);
+        return { authorized: false as const, email: verified.email };
+      }
+
+      const storedUser = store.portalUsers.find(
+        (u) => u.email.trim().toLowerCase() === user.email,
+      );
+      if (storedUser) {
+        storedUser.lastLoginAt = formatDhakaTimestamp();
+        if (!storedUser.name && verified.name) {
+          storedUser.name = verified.name;
+        }
+      }
+      logUserActivity(
+        store,
+        user,
+        'auth',
+        'Signed In',
+        user.email,
+        `Verified Google Sign-In (${user.role === 'super_admin' ? 'Super Admin' : user.role === 'admin' ? 'Admin' : 'Viewer'}, ${user.department === 'ALL' ? 'All Departments' : `${user.department} Only`}).`,
+      );
+      writeStore(store);
+      const session = signToken(user);
+      return { authorized: true as const, session, user };
+    });
+
+    if (!result.authorized) {
+      res.status(403).json({
+        error: `Access denied for ${result.email}. Only authorized emails granted by an FSIT administrator can access the Admin Console.`,
+      });
+      return;
+    }
+
+    setAdminSessionCookie(res, result.session.token);
+    res.json({
+      token: result.session.token,
+      expiresAt: result.session.expiresAt,
+      user: result.user,
+    });
+  });
+
+  app.post('/api/admin/logout', async (req, res) => {
+    const session = resolveRequestSession(req);
+    if (session) {
+      await withLock(() => {
+        const store = readStore();
+        logUserActivity(
+          store,
+          session.user,
+          'auth',
+          'Signed Out',
+          session.user.email,
+          'Signed out of the FSIT Admin Console.',
+        );
+        writeStore(store);
+      });
+    }
     clearAdminSessionCookie(res);
     res.json({ ok: true });
   });
 
-  app.post('/api/admin/setup-pin', async (req, res) => {
-    const envPin = process.env.ADMIN_PIN?.trim() || '';
-    if (envPin) {
-      res.status(403).json({ error: 'Admin PIN is managed by environment configuration.' });
-      return;
-    }
-    const pin = typeof req.body?.pin === 'string' ? req.body.pin.trim() : '';
-    if (pin.length < 4 || pin.length > 32) {
-      res.status(400).json({ error: 'PIN must be between 4 and 32 characters.' });
-      return;
-    }
-    try {
-      const session = await withLock(() => {
-        const store = readStore();
-        if (store.adminPinHash) {
-          throw new Error('Admin PIN is already configured.');
-        }
-        store.adminPinHash = hashPin(pin);
-        writeStore(store);
-        return signToken();
-      });
-      setAdminSessionCookie(res, session.token);
-      res.json(session);
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Setup failed.';
-      res.status(409).json({ error: msg });
-    }
+  app.post('/api/admin/setup-pin', (_req, res) => {
+    res.status(403).json({
+      error: 'PIN login is disabled. Sign in with an authorized Google account instead.',
+    });
   });
 
-  app.post('/api/admin/login', (req, res) => {
-    const lock = getLockState();
-    if (lock.locked) {
-      res.status(429).json({
-        error: 'Too many wrong attempts. Try again in 10 minutes.',
-        retryAfterSeconds: lock.retryAfterSeconds,
-      });
-      return;
-    }
-
-    const pin = typeof req.body?.pin === 'string' ? req.body.pin : '';
-    const envPin = process.env.ADMIN_PIN?.trim() || '';
-    const store = readStore();
-
-    if (!envPin && !store.adminPinHash) {
-      res.status(400).json({ error: 'Admin PIN is not set yet.' });
-      return;
-    }
-
-    const valid = envPin
-      ? timingSafeEqualsText(pin, envPin)
-      : Boolean(store.adminPinHash && verifyPinHash(pin, store.adminPinHash));
-
-    if (!valid) {
-      pinFailCount += 1;
-      if (pinFailCount >= MAX_PIN_ATTEMPTS) {
-        pinLockedUntil = Date.now() + LOCKOUT_MS;
-        res.status(429).json({
-          error: 'Too many wrong attempts. Try again in 10 minutes.',
-          retryAfterSeconds: Math.ceil(LOCKOUT_MS / 1000),
-        });
-        return;
-      }
-      res.status(401).json({
-        error: `Wrong PIN. ${MAX_PIN_ATTEMPTS - pinFailCount} attempt(s) remaining.`,
-      });
-      return;
-    }
-
-    pinFailCount = 0;
-    pinLockedUntil = 0;
-    const session = signToken();
-    setAdminSessionCookie(res, session.token);
-    res.json(session);
+  app.post('/api/admin/login', (_req, res) => {
+    res.status(403).json({
+      error: 'PIN login is disabled. Sign in with an authorized Google account instead.',
+    });
   });
 
-  app.get('/api/admin/records', requireAdmin, (req, res) => {
+  app.get('/api/admin/records', requireAdmin, (req: AuthedRequest, res) => {
+    const user = req.adminUser!;
     const query = typeof req.query.q === 'string' ? req.query.q.toLowerCase().trim() : '';
     const store = readStore();
+    const allowedRecords = store.records.filter((r) => canAccessDept(user, r.dept));
+    const allowedStudentIds = new Set(allowedRecords.map((r) => r.studentId.trim().toUpperCase()));
+
     const out: PermissionRecord[] = [];
-    for (let i = store.records.length - 1; i >= 0; i--) {
-      const r = store.records[i];
+    for (let i = allowedRecords.length - 1; i >= 0; i--) {
+      const r = allowedRecords[i];
       const searchable = [
         r.timestamp,
         r.pdate,
@@ -2137,8 +2527,31 @@ async function startServer() {
         .toLowerCase();
       if (query && !searchable.includes(query)) continue;
       out.push(r);
-      if (out.length >= 300) break;
+      if (out.length >= 1000) break;
     }
+
+    const filteredEmails = store.emails
+      .filter((mail) => {
+        if (user.isSuperAdmin || user.department === 'ALL') return true;
+        if (mail.dept) return mail.dept === user.department;
+        if (mail.studentId) return allowedStudentIds.has(mail.studentId.trim().toUpperCase());
+        return false;
+      })
+      .slice(0, 150);
+
+    const visibleUsersCount = canManageUsers(user)
+      ? store.portalUsers.filter((u) =>
+          isAllDeptAdmin(user) ? true : !u.protected && u.department === user.department,
+        ).length
+      : 0;
+    const visibleActivityCount = store.activityLogs.filter((log) =>
+      user.isSuperAdmin || user.department === 'ALL'
+        ? true
+        : log.dept === user.department ||
+          log.actorEmail.toLowerCase() === user.email ||
+          log.actorDept === user.department,
+    ).length;
+
     const activeSemester = store.sheetSettings.semesterName || DEFAULT_SEMESTER_NAME;
     const semesterOptions = normalizeSemesterOptions(
       store.sheetSettings.semesterOptions,
@@ -2150,8 +2563,11 @@ async function startServer() {
       remindEveryDays: REMIND_EVERY_DAYS,
       semesterName: activeSemester,
       semesterOptions,
+      currentUser: user,
+      usersCount: visibleUsersCount,
+      activityCount: visibleActivityCount,
       records: out,
-      emails: store.emails.slice(0, 100),
+      emails: filteredEmails,
       lastAutoReminderDate: store.lastAutoReminderDate,
       emailTemplate: store.emailTemplate || null,
       sheetSettings: {
@@ -2162,27 +2578,353 @@ async function startServer() {
     });
   });
 
-  app.post('/api/admin/email-template', requireAdmin, async (req, res) => {
-    const reset = req.body?.reset === true;
-    const rawTemplate =
-      typeof req.body?.template === 'string' ? req.body.template.replace(/\r\n/g, '\n').trim() : '';
+  app.post(
+    '/api/admin/email-template',
+    requireAdmin,
+    requireAllDeptAdmin,
+    async (req: AuthedRequest, res) => {
+      const reset = req.body?.reset === true;
+      const rawTemplate =
+        typeof req.body?.template === 'string' ? req.body.template.replace(/\r\n/g, '\n').trim() : '';
 
-    if (!reset && (!rawTemplate || rawTemplate.length > 2000)) {
-      res.status(400).json({ error: 'Template must be between 1 and 2000 characters.' });
-      return;
-    }
+      if (!reset && (!rawTemplate || rawTemplate.length > 2000)) {
+        res.status(400).json({ error: 'Template must be between 1 and 2000 characters.' });
+        return;
+      }
 
-    const saved = await withLock(() => {
+      const saved = await withLock(() => {
+        const store = readStore();
+        store.emailTemplate = reset ? null : rawTemplate;
+        logUserActivity(
+          store,
+          req.adminUser,
+          'settings',
+          reset ? 'Reset Email Template' : 'Updated Email Template',
+          'Email Template',
+          reset
+            ? 'Reverted approval/follow-up email template back to system default.'
+            : `Saved custom approval/follow-up email template (${rawTemplate.length} chars).`,
+        );
+        writeStore(store);
+        return store.emailTemplate || null;
+      });
+
+      res.json({ ok: true, emailTemplate: saved });
+    },
+  );
+
+  // Authorized Portal Users Management (Access Control)
+  app.get(
+    '/api/admin/users',
+    requireAdmin,
+    requireUserManager,
+    (req: AuthedRequest, res) => {
+      const user = req.adminUser!;
       const store = readStore();
-      store.emailTemplate = reset ? null : rawTemplate;
-      writeStore(store);
-      return store.emailTemplate || null;
+      const users = isAllDeptAdmin(user)
+        ? store.portalUsers
+        : store.portalUsers.filter((u) => !u.protected && u.department === user.department);
+      res.json({
+        ok: true,
+        users,
+        currentUser: user,
+      });
+    },
+  );
+
+  app.post(
+    '/api/admin/users',
+    requireAdmin,
+    requireUserManager,
+    async (req: AuthedRequest, res) => {
+      const actor = req.adminUser!;
+      const email =
+        typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
+      const name = typeof req.body?.name === 'string' ? req.body.name.trim().slice(0, 100) : '';
+      const rawDept =
+        typeof req.body?.department === 'string' ? req.body.department.trim().toUpperCase() : 'ALL';
+      const rawRole = typeof req.body?.role === 'string' ? req.body.role.trim().toLowerCase() : 'viewer';
+
+      if (!email || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) {
+        res.status(400).json({ error: 'Enter a valid Google email address.' });
+        return;
+      }
+      if (PRIMARY_SUPER_ADMIN_SET.has(email)) {
+        res.status(403).json({ error: 'Primary Super Admin accounts are already protected.' });
+        return;
+      }
+      const department: DeptScope | null =
+        rawDept === 'ALL'
+          ? 'ALL'
+          : (DEPTS as readonly string[]).includes(rawDept)
+            ? (rawDept as DeptCode)
+            : null;
+      if (!department) {
+        res.status(400).json({ error: 'Select a valid department access scope.' });
+        return;
+      }
+      const role: PortalRole = rawRole === 'admin' ? 'admin' : 'viewer';
+
+      if (!isAllDeptAdmin(actor)) {
+        if (department !== actor.department) {
+          res.status(403).json({
+            error: `Department-scoped admins can only grant access for ${actor.department}.`,
+          });
+          return;
+        }
+      }
+
+      try {
+        const saved = await withLock(() => {
+          const store = readStore();
+          const existing = store.portalUsers.find((u) => u.email.trim().toLowerCase() === email);
+          if (existing) {
+            if (existing.protected) {
+              throw new Error('Cannot modify a protected Super Admin account.');
+            }
+            if (!isAllDeptAdmin(actor) && existing.department !== actor.department) {
+              throw new Error('This email belongs to another department scope.');
+            }
+            const before = `${existing.role}/${existing.department}/${existing.status}`;
+            existing.name = name || existing.name;
+            existing.department = department;
+            existing.role = role;
+            existing.status = 'Active';
+            existing.updatedAt = formatDhakaTimestamp();
+            logUserActivity(
+              store,
+              actor,
+              'access',
+              'Updated Access',
+              email,
+              `Updated ${email}: ${before} → ${role}/${department}/Active.`,
+              department === 'ALL' ? undefined : department,
+            );
+            writeStore(store);
+            return existing;
+          }
+
+          const created: PortalUser = {
+            id: crypto.randomUUID(),
+            email,
+            name,
+            department,
+            role,
+            status: 'Active',
+            protected: false,
+            addedBy: actor.email,
+            createdAt: formatDhakaTimestamp(),
+            lastLoginAt: null,
+          };
+          store.portalUsers.push(created);
+          logUserActivity(
+            store,
+            actor,
+            'access',
+            'Granted Access',
+            email,
+            `Granted ${role === 'admin' ? 'Admin' : 'Viewer (Read-Only)'} access for ${department === 'ALL' ? 'All Departments' : `${department} Only`}${name ? ` (${name})` : ''}.`,
+            department === 'ALL' ? undefined : department,
+          );
+          writeStore(store);
+          return created;
+        });
+
+        res.status(201).json({ ok: true, user: saved });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Unable to grant user access.';
+        res.status(403).json({ error: msg });
+      }
+    },
+  );
+
+  app.patch(
+    '/api/admin/users/:id',
+    requireAdmin,
+    requireUserManager,
+    async (req: AuthedRequest, res) => {
+      const actor = req.adminUser!;
+      const id = typeof req.params.id === 'string' ? req.params.id.trim() : '';
+      if (!id) {
+        res.status(400).json({ error: 'Missing user ID.' });
+        return;
+      }
+
+      try {
+        const updated = await withLock(() => {
+          const store = readStore();
+          const target = store.portalUsers.find((u) => u.id === id);
+          if (!target) {
+            const err = new Error('Authorized user not found.');
+            (err as Error & { status?: number }).status = 404;
+            throw err;
+          }
+          if (target.protected || PRIMARY_SUPER_ADMIN_SET.has(target.email.toLowerCase())) {
+            const err = new Error('Primary Super Admin accounts are protected and cannot be modified.');
+            (err as Error & { status?: number }).status = 403;
+            throw err;
+          }
+          if (!isAllDeptAdmin(actor) && target.department !== actor.department) {
+            const err = new Error(`You can only manage users within ${actor.department}.`);
+            (err as Error & { status?: number }).status = 403;
+            throw err;
+          }
+
+          const changes: string[] = [];
+          if (typeof req.body?.name === 'string') {
+            const nextName = req.body.name.trim().slice(0, 100);
+            if (nextName !== target.name) {
+              changes.push(`Name: "${target.name}" → "${nextName}"`);
+              target.name = nextName;
+            }
+          }
+          if (typeof req.body?.department === 'string') {
+            const nextDeptRaw = req.body.department.trim().toUpperCase();
+            if (nextDeptRaw !== 'ALL' && !(DEPTS as readonly string[]).includes(nextDeptRaw)) {
+              const err = new Error('Invalid department scope.');
+              (err as Error & { status?: number }).status = 400;
+              throw err;
+            }
+            const nextDept = nextDeptRaw as DeptScope;
+            if (!isAllDeptAdmin(actor) && nextDept !== actor.department) {
+              const err = new Error(`Department-scoped admins cannot assign access outside ${actor.department}.`);
+              (err as Error & { status?: number }).status = 403;
+              throw err;
+            }
+            if (nextDept !== target.department) {
+              changes.push(`Dept: ${target.department} → ${nextDept}`);
+              target.department = nextDept;
+            }
+          }
+          if (typeof req.body?.role === 'string') {
+            const nextRole: PortalRole =
+              req.body.role.trim().toLowerCase() === 'admin' ? 'admin' : 'viewer';
+            if (nextRole !== target.role) {
+              changes.push(`Role: ${target.role} → ${nextRole}`);
+              target.role = nextRole;
+            }
+          }
+          let actionLabel = 'Updated Access';
+          if (typeof req.body?.status === 'string') {
+            const nextStatus: PortalUserStatus =
+              req.body.status === 'Revoked' ? 'Revoked' : 'Active';
+            if (nextStatus !== target.status) {
+              changes.push(`Status: ${target.status} → ${nextStatus}`);
+              target.status = nextStatus;
+              actionLabel = nextStatus === 'Revoked' ? 'Revoked Access' : 'Restored Access';
+            }
+          }
+          target.updatedAt = formatDhakaTimestamp();
+          if (changes.length > 0) {
+            logUserActivity(
+              store,
+              actor,
+              'access',
+              actionLabel,
+              target.email,
+              changes.join('; '),
+              target.department === 'ALL' ? undefined : target.department,
+            );
+          }
+          writeStore(store);
+          return target;
+        });
+
+        res.json({ ok: true, user: updated });
+      } catch (err) {
+        const status = (err as Error & { status?: number }).status || 400;
+        res.status(status).json({ error: err instanceof Error ? err.message : 'Unable to update user.' });
+      }
+    },
+  );
+
+  app.delete(
+    '/api/admin/users/:id',
+    requireAdmin,
+    requireUserManager,
+    async (req: AuthedRequest, res) => {
+      const actor = req.adminUser!;
+      const id = typeof req.params.id === 'string' ? req.params.id.trim() : '';
+      if (!id) {
+        res.status(400).json({ error: 'Missing user ID.' });
+        return;
+      }
+
+      try {
+        const removed = await withLock(() => {
+          const store = readStore();
+          const idx = store.portalUsers.findIndex((u) => u.id === id);
+          if (idx === -1) {
+            const err = new Error('Authorized user not found.');
+            (err as Error & { status?: number }).status = 404;
+            throw err;
+          }
+          const target = store.portalUsers[idx];
+          if (target.protected || PRIMARY_SUPER_ADMIN_SET.has(target.email.toLowerCase())) {
+            const err = new Error('Primary Super Admin accounts are protected and cannot be deleted.');
+            (err as Error & { status?: number }).status = 403;
+            throw err;
+          }
+          if (!isAllDeptAdmin(actor) && target.department !== actor.department) {
+            const err = new Error(`You can only remove users within ${actor.department}.`);
+            (err as Error & { status?: number }).status = 403;
+            throw err;
+          }
+          store.portalUsers.splice(idx, 1);
+          logUserActivity(
+            store,
+            actor,
+            'access',
+            'Removed User Access',
+            target.email,
+            `Permanently removed ${target.role} access (${target.department === 'ALL' ? 'All Departments' : `${target.department} Only`}).`,
+            target.department === 'ALL' ? undefined : target.department,
+          );
+          writeStore(store);
+          return target;
+        });
+        res.json({ ok: true, deletedId: removed.id, email: removed.email });
+      } catch (err) {
+        const status = (err as Error & { status?: number }).status || 400;
+        res.status(status).json({ error: err instanceof Error ? err.message : 'Unable to remove user.' });
+      }
+    },
+  );
+
+  // Activity Audit Log
+  app.get('/api/admin/activity-logs', requireAdmin, (req: AuthedRequest, res) => {
+    const user = req.adminUser!;
+    const q = typeof req.query.q === 'string' ? req.query.q.trim().toLowerCase() : '';
+    const category = typeof req.query.category === 'string' ? req.query.category.trim().toLowerCase() : '';
+    const deptFilter = typeof req.query.dept === 'string' ? req.query.dept.trim().toUpperCase() : '';
+    const store = readStore();
+
+    const logs = (store.activityLogs || []).filter((log) => {
+      if (!user.isSuperAdmin && user.department !== 'ALL') {
+        const matchesDept = log.dept === user.department || log.actorDept === user.department;
+        const isSelfAuth = log.category === 'auth' && log.actorEmail.toLowerCase() === user.email;
+        if (!matchesDept && !isSelfAuth) return false;
+      }
+      if (category && category !== 'all' && log.category !== category) return false;
+      if (deptFilter && deptFilter !== 'ALL' && log.dept !== deptFilter && log.actorDept !== deptFilter) {
+        return false;
+      }
+      if (q) {
+        const hay = `${log.actorEmail} ${log.actorName} ${log.action} ${log.target} ${log.details} ${log.dept || ''}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
     });
 
-    res.json({ ok: true, emailTemplate: saved });
+    res.json({
+      ok: true,
+      logs: logs.slice(0, 500),
+      total: logs.length,
+    });
   });
 
-  app.post('/api/admin/action', requireAdmin, async (req, res) => {
+  app.post('/api/admin/action', requireAdmin, requireWriter, async (req: AuthedRequest, res) => {
+    const actor = req.adminUser!;
     const recordId = typeof req.body?.recordId === 'string' ? req.body.recordId : '';
     const action = req.body?.action as AdminActionType;
     const sendEmail = req.body?.sendEmail !== false;
@@ -2216,6 +2958,11 @@ async function startServer() {
         if (!rec) {
           throw new Error('Record not found.');
         }
+        if (!canAccessDept(actor, rec.dept)) {
+          const err = new Error(`Access denied: record belongs to ${rec.dept}.`);
+          (err as Error & { status?: number }).status = 403;
+          throw err;
+        }
         let createdEmail: EmailLogEntry | null = null;
         if (action === 'approve') {
           rec.status = 'Approved';
@@ -2237,18 +2984,64 @@ async function startServer() {
                 }),
               kind: 'approval',
               studentId: rec.studentId,
+              dept: rec.dept,
             });
           }
+          logUserActivity(
+            store,
+            actor,
+            'record',
+            sendEmail ? 'Approved & Sent Email' : 'Approved Request',
+            rec.studentId,
+            `${rec.semesterName || ''} (${rec.dept}), Due: ${rec.due} BDT${sendEmail ? `, email queued to ${targetEmailOverride || rec.email}` : ' (no email)'}.`,
+            rec.dept,
+          );
         } else if (action === 'unapprove') {
           rec.status = 'Pending';
           rec.approved = '';
+          logUserActivity(
+            store,
+            actor,
+            'record',
+            'Reverted to Pending',
+            rec.studentId,
+            `Reverted status to Pending for ${rec.semesterName || ''} (${rec.dept}).`,
+            rec.dept,
+          );
         } else if (action === 'reject') {
           rec.status = 'Rejected';
           rec.approved = '';
+          logUserActivity(
+            store,
+            actor,
+            'record',
+            'Rejected Request',
+            rec.studentId,
+            `Rejected permission request for ${rec.semesterName || ''} (${rec.dept}), Due: ${rec.due} BDT.`,
+            rec.dept,
+          );
         } else if (action === 'paid') {
           rec.pay = 'Paid';
+          logUserActivity(
+            store,
+            actor,
+            'record',
+            'Marked Paid',
+            rec.studentId,
+            `Marked ${rec.due} BDT Paid for ${rec.semesterName || ''} (${rec.dept}). Reminders stopped.`,
+            rec.dept,
+          );
         } else if (action === 'due') {
           rec.pay = 'Due';
+          logUserActivity(
+            store,
+            actor,
+            'record',
+            'Marked Due',
+            rec.studentId,
+            `Marked ${rec.due} BDT Due for ${rec.semesterName || ''} (${rec.dept}).`,
+            rec.dept,
+          );
         }
         rec.sheetSynced = false;
         writeStore(store);
@@ -2329,12 +3122,14 @@ async function startServer() {
         sheetSyncError,
       });
     } catch (err) {
+      const status = (err as Error & { status?: number }).status || 404;
       const msg = err instanceof Error ? err.message : 'Action failed.';
-      res.status(404).json({ error: msg });
+      res.status(status).json({ error: msg });
     }
   });
 
-  app.post('/api/admin/run-reminders', requireAdmin, async (req, res) => {
+  app.post('/api/admin/run-reminders', requireAdmin, requireAllDeptAdmin, async (req: AuthedRequest, res) => {
+    const actor = req.adminUser!;
     const googleToken = getGoogleToken(req);
     const { summary, toSend, updatedRecords, adminEmail } = await withLock(() => {
       const store = readStore();
@@ -2398,6 +3193,19 @@ async function startServer() {
       }
     }
 
+    await withLock(() => {
+      const store = readStore();
+      logUserActivity(
+        store,
+        actor,
+        'email',
+        'Ran Overdue Reminders',
+        `${summary.sent} reminder(s)`,
+        `Checked overdue records; ${summary.sent} logged, ${gmailSentCount} sent via Gmail.`,
+      );
+      writeStore(store);
+    });
+
     res.json({
       sent: summary.sent,
       overdue: summary.overdue,
@@ -2406,7 +3214,8 @@ async function startServer() {
     });
   });
 
-  app.post('/api/admin/followup', requireAdmin, async (req, res) => {
+  app.post('/api/admin/followup', requireAdmin, requireWriter, async (req: AuthedRequest, res) => {
+    const actor = req.adminUser!;
     const recordId = typeof req.body?.recordId === 'string' ? req.body.recordId : '';
     const message = typeof req.body?.message === 'string' ? req.body.message.trim() : '';
     const targetEmailRaw =
@@ -2421,6 +3230,10 @@ async function startServer() {
     const rec = snapshot.records.find((r) => r.id === recordId);
     if (!rec) {
       res.status(404).json({ error: 'Student record not found.' });
+      return;
+    }
+    if (!canAccessDept(actor, rec.dept)) {
+      res.status(403).json({ error: `Access denied: record belongs to ${rec.dept}.` });
       return;
     }
 
@@ -2466,10 +3279,20 @@ async function startServer() {
           kind: 'followup',
           studentId: targetRec.studentId,
           phone: targetRec.phone,
+          dept: targetRec.dept,
           deliveryStatus,
         });
         targetRec.remind = formatDhakaIso();
         targetRec.sheetSynced = false;
+        logUserActivity(
+          store,
+          actor,
+          'email',
+          deliveryStatus === 'sent' ? 'Sent Follow-up Email' : 'Logged Follow-up Email',
+          targetRec.studentId,
+          `Follow-up to ${recipientEmail} for ${targetRec.semesterName || ''} (${targetRec.dept}), Due: ${targetRec.due} BDT.`,
+          targetRec.dept,
+        );
         writeStore(store);
         return {
           entry,
@@ -2518,7 +3341,7 @@ async function startServer() {
     });
   });
 
-  app.post('/api/admin/sheet-settings', requireAdmin, async (req, res) => {
+  app.post('/api/admin/sheet-settings', requireAdmin, requireAllDeptAdmin, async (req: AuthedRequest, res) => {
     const backupEmail =
       typeof req.body?.backupEmail === 'string' ? req.body.backupEmail.trim().toLowerCase() : '';
     const spreadsheetUrl =
@@ -2617,6 +3440,18 @@ async function startServer() {
     }
 
     const latestSettings = readStore().sheetSettings;
+    await withLock(() => {
+      const store = readStore();
+      logUserActivity(
+        store,
+        req.adminUser,
+        'settings',
+        'Updated Sheet Settings',
+        latestSettings.sheetName || 'Google Sheets',
+        `Saved backup email (${latestSettings.backupEmail}) and spreadsheet (${latestSettings.spreadsheetId}).`,
+      );
+      writeStore(store);
+    });
     res.json({
       ok: true,
       sheetSettings: latestSettings,
@@ -2627,7 +3462,7 @@ async function startServer() {
     });
   });
 
-  app.post('/api/admin/semester-settings', requireAdmin, async (req, res) => {
+  app.post('/api/admin/semester-settings', requireAdmin, requireAllDeptAdmin, async (req: AuthedRequest, res) => {
     const hasName = typeof req.body?.semesterName === 'string';
     const hasOptions = Array.isArray(req.body?.semesterOptions);
     const rawName = cleanSemesterLabel(req.body?.semesterName);
@@ -2672,6 +3507,14 @@ async function startServer() {
         semesterName: nextActive,
         semesterOptions: nextOptions,
       };
+      logUserActivity(
+        store,
+        req.adminUser,
+        'settings',
+        'Updated Active Semester',
+        nextActive,
+        `Active semester set to "${nextActive}". Options: ${nextOptions.join(', ')}.`,
+      );
       writeStore(store);
       return {
         semesterName: nextActive,
@@ -2709,7 +3552,8 @@ async function startServer() {
     });
   });
 
-  app.post('/api/admin/record-semester', requireAdmin, async (req, res) => {
+  app.post('/api/admin/record-semester', requireAdmin, requireWriter, async (req: AuthedRequest, res) => {
+    const actor = req.adminUser!;
     const recordId = typeof req.body?.recordId === 'string' ? req.body.recordId.trim() : '';
     const rawSemester =
       typeof req.body?.semesterName === 'string'
@@ -2724,11 +3568,26 @@ async function startServer() {
         const store = readStore();
         const rec = store.records.find((r) => r.id === recordId);
         if (!rec) throw new Error('Record not found.');
+        if (!canAccessDept(actor, rec.dept)) {
+          const err = new Error(`Access denied: record belongs to ${rec.dept}.`);
+          (err as Error & { status?: number }).status = 403;
+          throw err;
+        }
+        const prevSemester = rec.semesterName || '—';
         rec.semesterName = rawSemester;
         if (rec.applicationFileId || rec.applicationFileUrl) {
           rec.applicationFileName = buildApplicationPdfName(rec.studentId, rawSemester);
         }
         rec.sheetSynced = false;
+        logUserActivity(
+          store,
+          actor,
+          'record',
+          'Updated Semester',
+          rec.studentId,
+          `Semester: "${prevSemester}" → "${rawSemester}" (${rec.dept}).`,
+          rec.dept,
+        );
         writeStore(store);
         return rec;
       });
@@ -2764,11 +3623,13 @@ async function startServer() {
       }
       res.json({ ok: true, record: finalRecord });
     } catch (err) {
-      res.status(404).json({ error: err instanceof Error ? err.message : 'Record not found.' });
+      const status = (err as Error & { status?: number }).status || 404;
+      res.status(status).json({ error: err instanceof Error ? err.message : 'Record not found.' });
     }
   });
 
-  app.post('/api/admin/record-due', requireAdmin, async (req, res) => {
+  app.post('/api/admin/record-due', requireAdmin, requireWriter, async (req: AuthedRequest, res) => {
+    const actor = req.adminUser!;
     const recordId = typeof req.body?.recordId === 'string' ? req.body.recordId.trim() : '';
     const rawDue =
       typeof req.body?.due === 'string' || typeof req.body?.due === 'number'
@@ -2789,8 +3650,23 @@ async function startServer() {
         const store = readStore();
         const rec = store.records.find((r) => r.id === recordId);
         if (!rec) throw new Error('Record not found.');
+        if (!canAccessDept(actor, rec.dept)) {
+          const err = new Error(`Access denied: record belongs to ${rec.dept}.`);
+          (err as Error & { status?: number }).status = 403;
+          throw err;
+        }
+        const prevDue = rec.due;
         rec.due = normalizedDue;
         rec.sheetSynced = false;
+        logUserActivity(
+          store,
+          actor,
+          'record',
+          'Updated Due Amount',
+          rec.studentId,
+          `Due Amount: ${prevDue} → ${normalizedDue} BDT (${rec.semesterName || ''}, ${rec.dept}).`,
+          rec.dept,
+        );
         writeStore(store);
         return rec;
       });
@@ -2840,11 +3716,13 @@ async function startServer() {
         ...(sheetSyncError ? { sheetSyncError } : {}),
       });
     } catch (err) {
-      res.status(404).json({ error: err instanceof Error ? err.message : 'Record not found.' });
+      const status = (err as Error & { status?: number }).status || 404;
+      res.status(status).json({ error: err instanceof Error ? err.message : 'Record not found.' });
     }
   });
 
-  app.post('/api/admin/record-update', requireAdmin, async (req, res) => {
+  app.post('/api/admin/record-update', requireAdmin, requireWriter, async (req: AuthedRequest, res) => {
+    const actor = req.adminUser!;
     const body = req.body as Record<string, unknown>;
     const clean = (v: unknown) =>
       typeof v === 'string' || typeof v === 'number' ? String(v).trim() : '';
@@ -2871,6 +3749,10 @@ async function startServer() {
       res.status(400).json({ error: 'Please select a valid department.' });
       return;
     }
+    if (!canAccessDept(actor, dept)) {
+      res.status(403).json({ error: `You cannot assign records to ${dept}.` });
+      return;
+    }
     if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) {
       res.status(400).json({ error: 'Enter a valid email address.' });
       return;
@@ -2895,6 +3777,11 @@ async function startServer() {
         const store = readStore();
         const rec = store.records.find((r) => r.id === recordId);
         if (!rec) throw new Error('Record not found.');
+        if (!canAccessDept(actor, rec.dept)) {
+          const err = new Error(`Access denied: record belongs to ${rec.dept}.`);
+          (err as Error & { status?: number }).status = 403;
+          throw err;
+        }
 
         const targetSemKey = semesterName.toLowerCase();
         const conflict = store.records.find((other) => {
@@ -2912,6 +3799,16 @@ async function startServer() {
           );
         }
 
+        const diffs: string[] = [];
+        if (rec.studentId !== studentId) diffs.push(`ID: ${rec.studentId} → ${studentId}`);
+        if (rec.dept !== dept) diffs.push(`Dept: ${rec.dept} → ${dept}`);
+        if ((rec.semesterName || '') !== semesterName) diffs.push(`Semester: ${rec.semesterName || '—'} → ${semesterName}`);
+        if (rec.phone !== phone) diffs.push(`Phone: ${rec.phone} → ${phone}`);
+        if (rec.guardian !== guardian) diffs.push(`Guardian: ${rec.guardian} → ${guardian}`);
+        if (rec.email !== email) diffs.push(`Email: ${rec.email} → ${email}`);
+        if (Number(rec.due) !== Number(normalizedDue)) diffs.push(`Due: ${rec.due} → ${normalizedDue} BDT`);
+        if (rec.dueDate !== dueDate) diffs.push(`Due Date: ${rec.dueDate} → ${dueDate}`);
+
         rec.studentId = studentId;
         rec.dept = dept;
         rec.semesterName = semesterName;
@@ -2924,6 +3821,15 @@ async function startServer() {
           rec.applicationFileName = buildApplicationPdfName(studentId, semesterName);
         }
         rec.sheetSynced = false;
+        logUserActivity(
+          store,
+          actor,
+          'record',
+          'Edited Record',
+          studentId,
+          diffs.length > 0 ? diffs.join('; ') : 'Saved without field changes.',
+          dept,
+        );
         writeStore(store);
         return rec;
       });
@@ -2972,12 +3878,14 @@ async function startServer() {
         ...(sheetSyncError ? { sheetSyncError } : {}),
       });
     } catch (err) {
+      const status = (err as Error & { status?: number }).status;
       const msg = err instanceof Error ? err.message : 'Unable to update record.';
-      res.status(msg.includes('not found') ? 404 : 409).json({ error: msg });
+      res.status(status || (msg.includes('not found') ? 404 : 409)).json({ error: msg });
     }
   });
 
-  app.post('/api/admin/record-delete', requireAdmin, async (req, res) => {
+  app.post('/api/admin/record-delete', requireAdmin, requireWriter, async (req: AuthedRequest, res) => {
+    const actor = req.adminUser!;
     const recordId = typeof req.body?.recordId === 'string' ? req.body.recordId.trim() : '';
     if (!recordId) {
       res.status(400).json({ error: 'Missing record ID.' });
@@ -2989,12 +3897,26 @@ async function startServer() {
         const store = readStore();
         const idx = store.records.findIndex((r) => r.id === recordId);
         if (idx === -1) throw new Error('Record not found.');
+        if (!canAccessDept(actor, store.records[idx].dept)) {
+          const err = new Error(`Access denied: record belongs to ${store.records[idx].dept}.`);
+          (err as Error & { status?: number }).status = 403;
+          throw err;
+        }
         const [rec] = store.records.splice(idx, 1);
         const delKey = `${rec.pdate}|${rec.studentId.toUpperCase()}`;
         const existingKeys = Array.isArray(store.deletedKeys) ? store.deletedKeys : [];
         if (!existingKeys.includes(delKey)) {
           store.deletedKeys = [...existingKeys, delKey].slice(-500);
         }
+        logUserActivity(
+          store,
+          actor,
+          'record',
+          'Removed Record',
+          rec.studentId,
+          `Permanently deleted ${rec.studentId} (${rec.dept}, ${rec.semesterName || rec.pdate}), Due: ${rec.due} BDT, Status: ${rec.status}.`,
+          rec.dept,
+        );
         writeStore(store);
         return rec;
       });
@@ -3039,16 +3961,22 @@ async function startServer() {
         ...(sheetNote ? { sheetNote } : {}),
       });
     } catch (err) {
-      res.status(404).json({ error: err instanceof Error ? err.message : 'Record not found.' });
+      const status = (err as Error & { status?: number }).status || 404;
+      res.status(status).json({ error: err instanceof Error ? err.message : 'Record not found.' });
     }
   });
 
-  app.get('/api/admin/application/:recordId', requireAdmin, (req, res) => {
+  app.get('/api/admin/application/:recordId', requireAdmin, (req: AuthedRequest, res) => {
+    const actor = req.adminUser!;
     const recordId = typeof req.params.recordId === 'string' ? req.params.recordId : '';
     const store = readStore();
     const rec = store.records.find((r) => r.id === recordId);
     if (!rec || !rec.applicationFileId) {
       res.status(404).json({ error: 'No PDF application is attached to this record.' });
+      return;
+    }
+    if (!canAccessDept(actor, rec.dept)) {
+      res.status(403).json({ error: `Access denied: record belongs to ${rec.dept}.` });
       return;
     }
     const filePath = resolveUploadPath(rec.applicationFileId);
@@ -3066,7 +3994,7 @@ async function startServer() {
     res.sendFile(filePath);
   });
 
-  app.post('/api/admin/webhook-settings', requireAdmin, async (req, res) => {
+  app.post('/api/admin/webhook-settings', requireAdmin, requireAllDeptAdmin, async (req: AuthedRequest, res) => {
     const rawUrl = typeof req.body?.webhookUrl === 'string' ? req.body.webhookUrl.trim() : '';
     if (rawUrl && !isValidAppsScriptWebhookUrl(rawUrl)) {
       res.status(400).json({
@@ -3107,7 +4035,7 @@ async function startServer() {
     res.json({ ok: true, sheetSettings: saved });
   });
 
-  app.post('/api/admin/webhook/test', requireAdmin, async (req, res) => {
+  app.post('/api/admin/webhook/test', requireAdmin, requireAllDeptAdmin, async (req: AuthedRequest, res) => {
     const rawUrl =
       typeof req.body?.webhookUrl === 'string'
         ? req.body.webhookUrl.trim()
@@ -3202,7 +4130,7 @@ async function startServer() {
     });
   });
 
-  app.post('/api/admin/webhook/sync-all', requireAdmin, async (req, res) => {
+  app.post('/api/admin/webhook/sync-all', requireAdmin, requireAllDeptAdmin, async (req: AuthedRequest, res) => {
     const snapshot = readStore();
     const rawUrl =
       typeof req.body?.webhookUrl === 'string' && req.body.webhookUrl.trim()
@@ -3242,7 +4170,7 @@ async function startServer() {
     });
   });
 
-  app.post('/api/admin/sheets/inspect', requireAdmin, async (req, res) => {
+  app.post('/api/admin/sheets/inspect', requireAdmin, requireAllDeptAdmin, async (req: AuthedRequest, res) => {
     const googleToken = getGoogleToken(req);
     if (!googleToken) {
       res.status(401).json({
@@ -3365,7 +4293,7 @@ async function startServer() {
     });
   });
 
-  app.post('/api/admin/sheets/create', requireAdmin, async (req, res) => {
+  app.post('/api/admin/sheets/create', requireAdmin, requireAllDeptAdmin, async (req: AuthedRequest, res) => {
     const googleToken = getGoogleToken(req);
     if (!googleToken) {
       res.status(401).json({
@@ -3438,7 +4366,7 @@ async function startServer() {
     res.json({ ok: true, sheetSettings: saved });
   });
 
-  app.post('/api/admin/sheets/sync', requireAdmin, async (req, res) => {
+  app.post('/api/admin/sheets/sync', requireAdmin, requireAllDeptAdmin, async (req: AuthedRequest, res) => {
     const googleToken = getGoogleToken(req);
     if (!googleToken) {
       res.status(401).json({
@@ -3709,7 +4637,7 @@ async function startServer() {
     });
   });
 
-  app.post('/api/admin/sheets/import', requireAdmin, async (req, res) => {
+  app.post('/api/admin/sheets/import', requireAdmin, requireAllDeptAdmin, async (req: AuthedRequest, res) => {
     const googleToken = getGoogleToken(req);
     if (!googleToken) {
       res.status(401).json({
@@ -3744,6 +4672,18 @@ async function startServer() {
       return;
     }
 
+    await withLock(() => {
+      const store = readStore();
+      logUserActivity(
+        store,
+        req.adminUser,
+        'sync',
+        'Imported from Google Sheet',
+        `${result.imported} new / ${result.updated} updated`,
+        `Imported rows from Google Sheet tab(s): ${(result.tabsRead || []).join(', ') || 'default'}.`,
+      );
+      writeStore(store);
+    });
     res.json({
       ok: true,
       imported: result.imported,
@@ -3754,7 +4694,7 @@ async function startServer() {
     });
   });
 
-  app.post('/api/admin/sheets/sync-both', requireAdmin, async (req, res) => {
+  app.post('/api/admin/sheets/sync-both', requireAdmin, requireAllDeptAdmin, async (req: AuthedRequest, res) => {
     const googleToken = getGoogleToken(req);
     const snapshot = readStore();
     const spreadsheetId = parseSpreadsheetId(
@@ -3843,6 +4783,21 @@ async function startServer() {
       }
     }
 
+    if (imported > 0 || updated > 0 || pushed > 0) {
+      await withLock(() => {
+        const store = readStore();
+        logUserActivity(
+          store,
+          req.adminUser,
+          'sync',
+          'Two-Way Sheet Sync',
+          `${imported} restored, ${pushed} pushed`,
+          `Two-way sync via ${pullSource}: ${imported} imported, ${updated} updated, ${pushed} pushed.`,
+        );
+        writeStore(store);
+      });
+    }
+
     const finalStore = readStore();
     res.json({
       ok: true,
@@ -3858,11 +4813,13 @@ async function startServer() {
     });
   });
 
-  app.get('/api/admin/export.csv', requireAdmin, (_req, res) => {
+  app.get('/api/admin/export.csv', requireAdmin, async (req: AuthedRequest, res) => {
+    const actor = req.adminUser!;
     const store = readStore();
+    const scopedRecords = store.records.filter((r) => canAccessDept(actor, r.dept));
     const lines = [
       HEADERS.map(csvCell).join(','),
-      ...store.records.map((r) =>
+      ...scopedRecords.map((r) =>
         [
           r.timestamp,
           r.pdate,
@@ -3884,6 +4841,19 @@ async function startServer() {
           .join(','),
       ),
     ];
+    await withLock(() => {
+      const s = readStore();
+      logUserActivity(
+        s,
+        actor,
+        'record',
+        'Exported CSV',
+        `${scopedRecords.length} record(s)`,
+        `Exported ${scopedRecords.length} permission record(s) for ${actor.department === 'ALL' ? 'All Departments' : actor.department}.`,
+        actor.department === 'ALL' ? undefined : actor.department,
+      );
+      writeStore(s);
+    });
     res.setHeader('Content-Type', 'text/csv; charset=utf-8');
     res.setHeader(
       'Content-Disposition',

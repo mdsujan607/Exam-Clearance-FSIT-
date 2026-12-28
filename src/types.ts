@@ -1,6 +1,57 @@
 export const DEPTS = ['CSE', 'SWE', 'CIS', 'MCT', 'ITM', 'RME', 'AIDE'] as const;
 
 export type DeptCode = (typeof DEPTS)[number];
+export type DeptScope = 'ALL' | DeptCode;
+
+export type PortalRole = 'super_admin' | 'admin' | 'viewer';
+export type PortalUserStatus = 'Active' | 'Revoked';
+
+export interface PortalUser {
+  id: string;
+  email: string;
+  name: string;
+  department: DeptScope;
+  role: PortalRole;
+  status: PortalUserStatus;
+  protected?: boolean;
+  addedBy?: string;
+  createdAt: string;
+  updatedAt?: string;
+  lastLoginAt?: string | null;
+}
+
+export interface AdminSessionUser {
+  id: string;
+  email: string;
+  name: string;
+  department: DeptScope;
+  role: PortalRole;
+  isSuperAdmin: boolean;
+}
+
+export type ActivityCategory =
+  | 'auth'
+  | 'record'
+  | 'email'
+  | 'access'
+  | 'settings'
+  | 'sync'
+  | 'student';
+
+export interface ActivityLogEntry {
+  id: string;
+  timestamp: string;
+  isoTime: string;
+  actorEmail: string;
+  actorName: string;
+  actorRole: PortalRole | 'student' | 'system';
+  actorDept: DeptScope | 'STUDENT' | 'SYSTEM';
+  category: ActivityCategory;
+  action: string;
+  target: string;
+  dept?: DeptCode;
+  details: string;
+}
 
 export const SEMESTER_PRESETS = [
   'Fall 2026 [Final Exam]',
@@ -45,6 +96,7 @@ export interface EmailLogEntry {
   kind: 'approval' | 'reminder' | 'followup' | 'summary';
   studentId?: string;
   phone?: string;
+  dept?: DeptCode;
   deliveryStatus?: 'sent' | 'logged';
 }
 
@@ -85,6 +137,8 @@ export interface AdminAuthStatus {
   usingEnvPin: boolean;
   locked: boolean;
   retryAfterSeconds: number;
+  googleLoginRequired: boolean;
+  primaryAdmins: string[];
 }
 
 export interface AdminDashboardResponse {
@@ -93,6 +147,9 @@ export interface AdminDashboardResponse {
   remindEveryDays: number;
   semesterName: string;
   semesterOptions: string[];
+  currentUser: AdminSessionUser;
+  usersCount?: number;
+  activityCount?: number;
   records: PermissionRecord[];
   emails: EmailLogEntry[];
   lastAutoReminderDate: string | null;

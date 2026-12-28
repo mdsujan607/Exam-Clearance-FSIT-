@@ -41,6 +41,7 @@ interface StudentProfileModalProps {
   allEmails: EmailLogEntry[];
   todayIso: string;
   isDark: boolean;
+  readOnly?: boolean;
   onClose: () => void;
   onFollowup: (record: PermissionRecord) => void;
   onEditDue: (record: PermissionRecord) => void;
@@ -54,6 +55,7 @@ export function StudentProfileModal({
   allEmails,
   todayIso,
   isDark,
+  readOnly = false,
   onClose,
   onFollowup,
   onEditDue,
@@ -357,7 +359,9 @@ export function StudentProfileModal({
                     <th className="px-3 py-2.5 whitespace-nowrap">Payment</th>
                     <th className="px-3 py-2.5 whitespace-nowrap">Last Reminder</th>
                     <th className="px-3 py-2.5 whitespace-nowrap">Docs</th>
-                    <th className="px-4 py-2.5 text-right whitespace-nowrap">Quick Actions</th>
+                    {!readOnly && (
+                      <th className="px-4 py-2.5 text-right whitespace-nowrap">Quick Actions</th>
+                    )}
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
@@ -384,15 +388,17 @@ export function StudentProfileModal({
                         <td className="px-3 py-3 text-right font-mono-tabular font-semibold text-slate-900 whitespace-nowrap dark:text-slate-100">
                           <span className="inline-flex items-center gap-1">
                             {formatDueAmount(r.due)} BDT
-                            <button
-                              type="button"
-                              onClick={() => onEditDue(r)}
-                              title="Edit Due Amount"
-                              aria-label={`Edit due amount for ${r.semesterName || r.pdate}`}
-                              className="rounded p-0.5 text-slate-400 hover:bg-slate-100 hover:text-blue-600 dark:hover:bg-slate-700"
-                            >
-                              <Pencil className="h-3 w-3" />
-                            </button>
+                            {!readOnly && (
+                              <button
+                                type="button"
+                                onClick={() => onEditDue(r)}
+                                title="Edit Due Amount"
+                                aria-label={`Edit due amount for ${r.semesterName || r.pdate}`}
+                                className="rounded p-0.5 text-slate-400 hover:bg-slate-100 hover:text-blue-600 dark:hover:bg-slate-700"
+                              >
+                                <Pencil className="h-3 w-3" />
+                              </button>
+                            )}
                           </span>
                         </td>
                         <td className="px-3 py-3 font-mono-tabular whitespace-nowrap">
@@ -470,27 +476,29 @@ export function StudentProfileModal({
                             )}
                           </div>
                         </td>
-                        <td className="px-4 py-3 text-right whitespace-nowrap">
-                          <div className="inline-flex items-center gap-1.5">
-                            <button
-                              type="button"
-                              onClick={() => onMarkPaidToggle(r)}
-                              className="rounded-md border border-slate-300 bg-white px-2 py-1 text-[11px] font-medium text-slate-700 transition-colors hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
-                            >
-                              {r.pay === 'Paid' ? 'Mark Due' : 'Mark Paid'}
-                            </button>
-                            {r.pay !== 'Paid' && (
+                        {!readOnly && (
+                          <td className="px-4 py-3 text-right whitespace-nowrap">
+                            <div className="inline-flex items-center gap-1.5">
                               <button
                                 type="button"
-                                onClick={() => onFollowup(r)}
-                                className="inline-flex items-center gap-1 rounded-md border border-rose-300 bg-rose-50 px-2 py-1 text-[11px] font-medium text-rose-700 transition-colors hover:bg-rose-100 dark:border-rose-800 dark:bg-rose-950/50 dark:text-rose-300"
+                                onClick={() => onMarkPaidToggle(r)}
+                                className="rounded-md border border-slate-300 bg-white px-2 py-1 text-[11px] font-medium text-slate-700 transition-colors hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
                               >
-                                <MessageSquare className="h-3 w-3" />
-                                Follow-up
+                                {r.pay === 'Paid' ? 'Mark Due' : 'Mark Paid'}
                               </button>
-                            )}
-                          </div>
-                        </td>
+                              {r.pay !== 'Paid' && (
+                                <button
+                                  type="button"
+                                  onClick={() => onFollowup(r)}
+                                  className="inline-flex items-center gap-1 rounded-md border border-rose-300 bg-rose-50 px-2 py-1 text-[11px] font-medium text-rose-700 transition-colors hover:bg-rose-100 dark:border-rose-800 dark:bg-rose-950/50 dark:text-rose-300"
+                                >
+                                  <MessageSquare className="h-3 w-3" />
+                                  Follow-up
+                                </button>
+                              )}
+                            </div>
+                          </td>
+                        )}
                       </tr>
                     );
                   })}

@@ -2,7 +2,8 @@ import { useEffect, useState } from 'react';
 import { StudentFormView } from './components/StudentFormView';
 import { AdminConsoleView } from './components/AdminConsoleView';
 import { AppsScriptGuideView } from './components/AppsScriptGuideView';
-import { SEMESTER_PRESETS } from './types';
+import { SEMESTER_PRESETS, type AdminSessionUser } from './types';
+import { signOutGoogleSheets } from './lib/googleWorkspace';
 
 type ActivePage = 'student' | 'admin' | 'guide';
 
@@ -23,6 +24,7 @@ export default function App() {
   const [page, setPage] = useState<ActivePage>(() => readPageFromUrl());
   const [studentOnly, setStudentOnly] = useState<boolean>(() => readStudentOnlyFromUrl());
   const [adminToken, setAdminToken] = useState<string | null>(null);
+  const [adminUser, setAdminUser] = useState<AdminSessionUser | null>(null);
   const [isDark, setIsDark] = useState<boolean>(() => {
     try {
       return window.localStorage.getItem('fsit-theme') === 'dark';
@@ -94,8 +96,12 @@ export default function App() {
     fetch('/api/admin/session', { cache: 'no-store', credentials: 'same-origin' })
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
-        if (active && data?.authenticated) {
+        if (active && data?.authenticated && data?.user) {
           setAdminToken((prev) => prev || 'cookie');
+          setAdminUser(data.user as AdminSessionUser);
+        } else if (active && data && !data.authenticated) {
+          setAdminToken(null);
+          setAdminUser(null);
         }
       })
       .catch(() => undefined);
@@ -199,8 +205,13 @@ export default function App() {
                       void fetch('/api/admin/logout', {
                         method: 'POST',
                         credentials: 'same-origin',
+                        ...(adminToken && adminToken !== 'cookie'
+                          ? { headers: { Authorization: `Bearer ${adminToken}` } }
+                          : {}),
                       }).catch(() => undefined);
+                      void signOutGoogleSheets().catch(() => undefined);
                       setAdminToken(null);
+                      setAdminUser(null);
                       if (page === 'admin') navigate('admin');
                     }}
                     className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-50 whitespace-nowrap shrink-0 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
@@ -236,10 +247,17 @@ export default function App() {
         {page === 'admin' && (
           <AdminConsoleView
             token={adminToken}
+            currentUser={adminUser}
             isDark={isDark}
             onToggleTheme={() => setIsDark((prev) => !prev)}
-            onAuthenticated={(tok) => setAdminToken(tok)}
-            onUnauthorized={() => setAdminToken(null)}
+            onAuthenticated={(tok, user) => {
+              setAdminToken(tok);
+              setAdminUser(user);
+            }}
+            onUnauthorized={() => {
+              setAdminToken(null);
+              setAdminUser(null);
+            }}
             onOpenStudentForm={() => navigate('student')}
             onSemesterUpdated={(nextName, nextOptions) =>
               setMeta((prev) => ({
