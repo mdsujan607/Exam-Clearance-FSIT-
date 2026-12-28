@@ -958,6 +958,11 @@ function getGoogleToken(req: Request): string {
   return typeof raw === 'string' ? raw.trim() : '';
 }
 
+function isGmailOnlyToken(req: Request): boolean {
+  const raw = req.headers['x-google-scope'];
+  return typeof raw === 'string' && raw.trim().toLowerCase() === 'gmail';
+}
+
 function parseSpreadsheetId(input: string): string {
   const trimmed = input.trim();
   if (!trimmed) return '';
@@ -2986,6 +2991,7 @@ async function startServer() {
               kind: 'approval',
               studentId: rec.studentId,
               dept: rec.dept,
+              sentBy: actor.email,
             });
           }
           logUserActivity(
@@ -3050,17 +3056,24 @@ async function startServer() {
       });
 
       const googleToken = getGoogleToken(req);
+      const gmailOnly = isGmailOnlyToken(req);
       let emailDelivery: 'sent' | 'logged' | 'skipped' = sendEmail ? 'logged' : 'skipped';
       let googleAuthExpired = false;
+      let gmailError: string | undefined;
       if (emailEntry && googleToken) {
         const adminEmail =
           readStore().sheetSettings.backupEmail || DEFAULT_BACKUP_EMAIL;
+        const senderReplyTo = actor.email || adminEmail;
+        const bccTarget =
+          adminEmail && adminEmail.toLowerCase() !== senderReplyTo.toLowerCase()
+            ? adminEmail
+            : undefined;
         const resGmail = await sendViaGmailApi(
           googleToken,
           emailEntry.to,
           emailEntry.subject,
           emailEntry.body,
-          { replyTo: adminEmail, bcc: adminEmail },
+          { replyTo: senderReplyTo, bcc: bccTarget },
         );
         if (resGmail.authExpired) {
           googleAuthExpired = true;
@@ -3072,6 +3085,8 @@ async function startServer() {
             if (found) found.deliveryStatus = 'sent';
             writeStore(store);
           });
+        } else if (resGmail.error) {
+          gmailError = resGmail.error;
         }
       }
 
@@ -3093,7 +3108,7 @@ async function startServer() {
           sheetSyncError = hookRes.error;
         }
       }
-      if (!sheetSynced && googleToken && !googleAuthExpired) {
+      if (!sheetSynced && googleToken && !googleAuthExpired && !gmailOnly) {
         const directRes = await syncRecordsDirectToSheetsApi(
           googleToken,
           snapshotAfter.sheetSettings.spreadsheetId || DEFAULT_SHEET_ID,
@@ -3119,6 +3134,8 @@ async function startServer() {
         record: finalRecord,
         emailDelivery,
         googleAuthExpired,
+        gmailError,
+        sentFrom: emailDelivery === 'sent' ? actor.email : undefined,
         sheetSynced,
         sheetSyncError,
       });
@@ -3249,15 +3266,21 @@ async function startServer() {
       due: rec.due,
     });
     const googleToken = getGoogleToken(req);
+    const gmailOnly = isGmailOnlyToken(req);
     const adminEmail = snapshot.sheetSettings.backupEmail || DEFAULT_BACKUP_EMAIL;
+    const senderReplyTo = actor.email || adminEmail;
+    const bccTarget =
+      adminEmail && adminEmail.toLowerCase() !== senderReplyTo.toLowerCase()
+        ? adminEmail
+        : undefined;
     let deliveryStatus: 'sent' | 'logged' = 'logged';
     let googleAuthExpired = false;
     let gmailError: string | undefined;
 
     if (googleToken) {
       const gmailRes = await sendViaGmailApi(googleToken, recipientEmail, subject, message, {
-        replyTo: adminEmail,
-        bcc: adminEmail,
+        replyTo: senderReplyTo,
+        bcc: bccTarget,
       });
       if (gmailRes.authExpired) {
         googleAuthExpired = true;
@@ -3282,6 +3305,7 @@ async function startServer() {
           phone: targetRec.phone,
           dept: targetRec.dept,
           deliveryStatus,
+          sentBy: actor.email,
         });
         targetRec.remind = formatDhakaIso();
         targetRec.sheetSynced = false;
@@ -3291,7 +3315,7 @@ async function startServer() {
           'email',
           deliveryStatus === 'sent' ? 'Sent Follow-up Email' : 'Logged Follow-up Email',
           targetRec.studentId,
-          `Follow-up to ${recipientEmail} for ${targetRec.semesterName || ''} (${targetRec.dept}), Due: ${targetRec.due} BDT.`,
+          `Follow-up to ${recipientEmail} from ${actor.email} for ${targetRec.semesterName || ''} (${targetRec.dept}), Due: ${targetRec.due} BDT.`,
           targetRec.dept,
         );
         writeStore(store);
@@ -3315,7 +3339,7 @@ async function startServer() {
       if (!hookRes.ok) sheetSyncError = hookRes.error;
       else if (hookRes.driveError) sheetSyncError = hookRes.driveError;
     }
-    if (!sheetSynced && googleToken && !googleAuthExpired) {
+    if (!sheetSynced && googleToken && !googleAuthExpired && !gmailOnly) {
       const directRes = await syncRecordsDirectToSheetsApi(
         googleToken,
         spreadsheetId,
@@ -3336,6 +3360,7 @@ async function startServer() {
       deliveryStatus,
       googleAuthExpired,
       gmailError,
+      sentFrom: deliveryStatus === 'sent' ? actor.email : undefined,
       sheetSynced,
       sheetSyncError,
       entry: logged,

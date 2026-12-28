@@ -44,7 +44,9 @@ import { ActivityLogPanel } from './ActivityLogPanel';
 import {
   SUPER_ADMIN_EMAILS,
   clearCachedGoogleToken,
+  getCachedGoogleScopeMode,
   initGoogleAuth,
+  signInWithGoogleGmail,
   signInWithGoogleLogin,
   signInWithGoogleSheets,
   signOutGoogleSheets,
@@ -143,6 +145,7 @@ export function AdminConsoleView({
 
   const [googleUser, setGoogleUser] = useState<User | null>(null);
   const [googleToken, setGoogleToken] = useState<string | null>(null);
+  const [googleScopeMode, setGoogleScopeMode] = useState<'gmail' | 'all' | null>(null);
   const [isCheckingGoogleAuth, setIsCheckingGoogleAuth] = useState(true);
   const [isSigningInGoogle, setIsSigningInGoogle] = useState(false);
   const [googleAuthNotice, setGoogleAuthNotice] = useState<string | null>(null);
@@ -192,12 +195,14 @@ export function AdminConsoleView({
       (user, accessToken) => {
         setGoogleUser(user);
         setGoogleToken(accessToken);
+        setGoogleScopeMode(getCachedGoogleScopeMode() || 'all');
         setIsCheckingGoogleAuth(false);
         setGoogleAuthNotice(null);
       },
       (rememberedUser) => {
         setGoogleUser(rememberedUser);
         setGoogleToken(null);
+        setGoogleScopeMode(null);
         setIsCheckingGoogleAuth(false);
       },
     );
@@ -205,23 +210,46 @@ export function AdminConsoleView({
   }, []);
 
   const handleGoogleSignIn = useCallback(
-    async (options?: { forceSelect?: boolean }) => {
+    async (options?: { forceSelect?: boolean; gmailOnly?: boolean; hintEmail?: string }) => {
       setIsSigningInGoogle(true);
       setGoogleAuthNotice(null);
       try {
-        const reconnectEmail = options?.forceSelect
+        const activeUser = dashboard?.currentUser || currentUser;
+        const userIsAllDept = Boolean(
+          activeUser &&
+            (activeUser.isSuperAdmin ||
+              (activeUser.role === 'admin' && activeUser.department === 'ALL')),
+        );
+        const useGmailOnly = options?.gmailOnly ?? !userIsAllDept;
+        const loginHint = options?.forceSelect
           ? undefined
-          : googleUser?.email || 'deanoffice-fsit@daffodilvarsity.edu.bd';
-        const { user, accessToken } = await signInWithGoogleSheets({
-          reconnectEmail,
-          forceSelect: options?.forceSelect ?? !googleUser?.email,
-        });
-        setGoogleUser(user);
-        setGoogleToken(accessToken);
-        setStatusMessage({
-          text: `Connected Google account (${user.email || 'signed in'}) for Google Sheets & Gmail delivery.`,
-          tone: 'ok',
-        });
+          : options?.hintEmail || activeUser?.email || googleUser?.email || undefined;
+
+        if (useGmailOnly) {
+          const { user, accessToken, scopeMode } = await signInWithGoogleGmail({
+            loginHint,
+            forceSelect: options?.forceSelect ?? true,
+          });
+          setGoogleUser(user);
+          setGoogleToken(accessToken);
+          setGoogleScopeMode(scopeMode);
+          setStatusMessage({
+            text: `Connected Gmail (${user.email || 'signed in'}) to send approval & follow-up emails.`,
+            tone: 'ok',
+          });
+        } else {
+          const { user, accessToken, scopeMode } = await signInWithGoogleSheets({
+            reconnectEmail: loginHint,
+            forceSelect: options?.forceSelect ?? !loginHint,
+          });
+          setGoogleUser(user);
+          setGoogleToken(accessToken);
+          setGoogleScopeMode(scopeMode);
+          setStatusMessage({
+            text: `Connected Google account (${user.email || 'signed in'}) for Google Sheets & Gmail delivery.`,
+            tone: 'ok',
+          });
+        }
       } catch (err) {
         const msg =
           err instanceof Error
@@ -233,19 +261,21 @@ export function AdminConsoleView({
         setIsSigningInGoogle(false);
       }
     },
-    [googleUser?.email],
+    [dashboard?.currentUser, currentUser, googleUser?.email],
   );
 
   const handleGoogleSignOut = useCallback(async () => {
     await signOutGoogleSheets();
     setGoogleUser(null);
     setGoogleToken(null);
+    setGoogleScopeMode(null);
     setGoogleAuthNotice(null);
   }, []);
 
   const handleGoogleTokenExpired = useCallback((message: string) => {
     clearCachedGoogleToken();
     setGoogleToken(null);
+    setGoogleScopeMode(null);
     setGoogleAuthNotice(message);
     setStatusMessage({ text: message, tone: 'err' });
   }, []);
@@ -556,6 +586,9 @@ export function AdminConsoleView({
       };
       if (googleToken) {
         headers['X-Google-Token'] = googleToken;
+        if (googleScopeMode === 'gmail') {
+          headers['X-Google-Scope'] = 'gmail';
+        }
       }
       const res = await fetch('/api/admin/action', {
         method: 'POST',
@@ -582,6 +615,8 @@ export function AdminConsoleView({
         ok?: boolean;
         emailDelivery?: 'sent' | 'logged' | 'skipped';
         googleAuthExpired?: boolean;
+        gmailError?: string;
+        sentFrom?: string;
         sheetSynced?: boolean;
         sheetSyncError?: string;
         error?: string;
@@ -592,7 +627,7 @@ export function AdminConsoleView({
       }
       if (data.googleAuthExpired) {
         handleGoogleTokenExpired(
-          'Approval was saved, but your Google session expired before Gmail could send the email. Sign in with Google again.',
+          'Approval was saved, but your Google session expired before Gmail could send the email. Connect your Gmail again.',
         );
         await fetchRecords();
         return;
@@ -602,8 +637,10 @@ export function AdminConsoleView({
           data.emailDelivery === 'skipped'
             ? 'Approved (no email sent).'
             : data.emailDelivery === 'sent'
-              ? 'Approved and email sent via Gmail.'
-              : 'Approved and logged in Email Outbox (sign in with Google to send via Gmail).',
+              ? `Approved and email sent via Gmail${data.sentFrom ? ` (${data.sentFrom})` : ''}.`
+              : data.gmailError
+                ? `Approved and logged in Outbox (Gmail error: ${data.gmailError}).`
+                : 'Approved and logged in Email Outbox (connect your Gmail to send automatically).',
         unapprove: 'Approval reverted to Pending.',
         reject: 'Permission marked Rejected.',
         paid: 'Marked Paid. Reminders stopped.',
@@ -616,7 +653,7 @@ export function AdminConsoleView({
           : '';
       setStatusMessage({
         text: `${labelMap[action]}${sheetNote}`,
-        tone: data.sheetSyncError ? 'err' : 'ok',
+        tone: data.gmailError || data.sheetSyncError ? 'err' : 'ok',
       });
       await fetchRecords();
     } catch {
@@ -1450,25 +1487,61 @@ export function AdminConsoleView({
             </div>
           )}
 
-          {isAllDeptAdmin && (
-            <div className="border-t border-slate-200 pt-2 dark:border-slate-700">
+          {!isViewer && (
+            <div className="border-t border-slate-200 pt-2 space-y-1.5 dark:border-slate-700">
               {googleToken ? (
-                <p className="text-[11px] font-semibold text-teal-700 dark:text-teal-400">
-                  Gmail &amp; Sheets Connected
-                </p>
+                <>
+                  <p className="text-[11px] font-semibold text-teal-700 dark:text-teal-400">
+                    {isAllDeptAdmin && googleScopeMode === 'all'
+                      ? 'Gmail & Sheets Connected'
+                      : 'Gmail Sender Connected'}
+                  </p>
+                  {googleUser?.email && (
+                    <p
+                      title={googleUser.email}
+                      className="truncate font-mono-tabular text-[10px] text-slate-600 dark:text-slate-400"
+                    >
+                      From: {googleUser.email}
+                    </p>
+                  )}
+                  {sessionUser?.email &&
+                    googleUser?.email &&
+                    googleUser.email.toLowerCase() !== sessionUser.email.toLowerCase() && (
+                      <button
+                        type="button"
+                        disabled={isSigningInGoogle}
+                        onClick={() =>
+                          void handleGoogleSignIn({
+                            gmailOnly: !isAllDeptAdmin,
+                            hintEmail: sessionUser.email,
+                          })
+                        }
+                        className="text-[10px] font-semibold text-indigo-600 hover:underline dark:text-sky-400"
+                      >
+                        Switch to {sessionUser.email}
+                      </button>
+                    )}
+                </>
               ) : !isCheckingGoogleAuth ? (
                 <button
                   type="button"
-                  onClick={() => void handleGoogleSignIn()}
+                  onClick={() =>
+                    void handleGoogleSignIn({
+                      gmailOnly: !isAllDeptAdmin,
+                      hintEmail: sessionUser?.email,
+                    })
+                  }
                   disabled={isSigningInGoogle}
                   className="flex w-full items-center justify-center gap-1.5 rounded-lg bg-[#1f4e79] px-2.5 py-1.5 text-[11px] font-semibold text-white transition-colors hover:bg-[#163a5c] disabled:opacity-60"
                 >
                   <LogIn className="h-3.5 w-3.5" />
                   {isSigningInGoogle
                     ? 'Connecting…'
-                    : googleUser?.email
-                      ? 'Reconnect Gmail & Sheets'
-                      : 'Connect Gmail & Sheets'}
+                    : isAllDeptAdmin
+                      ? googleUser?.email
+                        ? 'Reconnect Gmail & Sheets'
+                        : 'Connect Gmail & Sheets'
+                      : 'Connect My Gmail'}
                 </button>
               ) : (
                 <p className="text-[11px] text-slate-500">Checking Google session…</p>
@@ -2145,6 +2218,11 @@ export function AdminConsoleView({
                                 : 'Admin Summary'}
                         </span>
                         <span className="text-slate-700 dark:text-slate-300">To: {mail.to}</span>
+                        {mail.sentBy && (
+                          <span className="text-slate-500 dark:text-slate-400">
+                            (From: {mail.sentBy})
+                          </span>
+                        )}
                         {mail.studentId && (
                           <button
                             type="button"
@@ -2660,17 +2738,49 @@ export function AdminConsoleView({
               </div>
 
               {googleToken ? (
-                <p className="text-xs text-emerald-700 dark:text-emerald-400">
-                  Gmail connected ({googleUser?.email || 'office account'}). Click{' '}
-                  <strong>Approved</strong> to update Google Sheet only, or{' '}
-                  <strong>Approve &amp; Send Email</strong> to update Sheet and send this formatted
-                  email.
-                </p>
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-emerald-200 bg-emerald-50/70 px-3 py-2 text-xs text-emerald-800 dark:border-emerald-900/60 dark:bg-emerald-950/40 dark:text-emerald-300">
+                  <span>
+                    Will send from <strong>{googleUser?.email || sessionUser?.email || 'your Gmail'}</strong>.
+                    Click <strong>Approved</strong> to update Sheet only, or{' '}
+                    <strong>Approve &amp; Send Email</strong> to send.
+                  </span>
+                  {sessionUser?.email &&
+                    googleUser?.email &&
+                    googleUser.email.toLowerCase() !== sessionUser.email.toLowerCase() && (
+                      <button
+                        type="button"
+                        disabled={isSigningInGoogle}
+                        onClick={() =>
+                          void handleGoogleSignIn({
+                            gmailOnly: !isAllDeptAdmin,
+                            hintEmail: sessionUser.email,
+                          })
+                        }
+                        className="rounded-md border border-emerald-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-emerald-800 hover:bg-emerald-100 whitespace-nowrap dark:border-emerald-800 dark:bg-slate-800 dark:text-emerald-300"
+                      >
+                        Switch to {sessionUser.email}
+                      </button>
+                    )}
+                </div>
               ) : (
-                <p className="text-xs text-amber-700 dark:text-amber-400">
-                  Sign in with Google to send via Gmail immediately, or click{' '}
-                  <strong>Approved</strong> to update Google Sheet without sending email.
-                </p>
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-200 bg-amber-50/80 px-3 py-2.5 text-xs text-amber-800 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-300">
+                  <span>
+                    Connect your Gmail ({sessionUser?.email || 'departmental email'}) to send approval emails directly from your account.
+                  </span>
+                  <button
+                    type="button"
+                    disabled={isSigningInGoogle}
+                    onClick={() =>
+                      void handleGoogleSignIn({
+                        gmailOnly: !isAllDeptAdmin,
+                        hintEmail: sessionUser?.email,
+                      })
+                    }
+                    className="rounded-md border border-amber-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-amber-900 hover:bg-amber-100 disabled:opacity-60 whitespace-nowrap shrink-0 dark:border-amber-800 dark:bg-slate-800 dark:text-amber-200"
+                  >
+                    {isSigningInGoogle ? 'Connecting…' : 'Connect My Gmail'}
+                  </button>
+                </div>
               )}
             </div>
 
@@ -2823,23 +2933,45 @@ export function AdminConsoleView({
               {!googleToken ? (
                 <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2.5 text-xs text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300">
                   <span>
-                    Sign in with Google to send directly through Gmail, or use Copy SMS Text / Open
-                    Email App.
+                    Connect your Gmail ({sessionUser?.email || 'departmental email'}) to send follow-ups directly from your account, or use Copy SMS Text / Open Email App.
                   </span>
                   <button
                     type="button"
                     disabled={isSigningInGoogle}
-                    onClick={() => void handleGoogleSignIn()}
+                    onClick={() =>
+                      void handleGoogleSignIn({
+                        gmailOnly: !isAllDeptAdmin,
+                        hintEmail: sessionUser?.email,
+                      })
+                    }
                     className="rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-800 hover:bg-slate-100 disabled:opacity-60 whitespace-nowrap shrink-0 dark:border-slate-600 dark:bg-slate-700 dark:text-white"
                   >
-                    {isSigningInGoogle ? 'Signing in…' : 'Sign in with Google'}
+                    {isSigningInGoogle ? 'Connecting…' : 'Connect My Gmail'}
                   </button>
                 </div>
               ) : (
-                <p className="text-xs text-emerald-700 dark:text-emerald-400">
-                  Will send directly from Gmail ({googleUser?.email || 'connected account'}) and
-                  update Last Reminder date.
-                </p>
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-emerald-700 dark:text-emerald-400">
+                  <span>
+                    Will send directly from Gmail (<strong>{googleUser?.email || sessionUser?.email || 'connected account'}</strong>) and update Last Reminder date.
+                  </span>
+                  {sessionUser?.email &&
+                    googleUser?.email &&
+                    googleUser.email.toLowerCase() !== sessionUser.email.toLowerCase() && (
+                      <button
+                        type="button"
+                        disabled={isSigningInGoogle}
+                        onClick={() =>
+                          void handleGoogleSignIn({
+                            gmailOnly: !isAllDeptAdmin,
+                            hintEmail: sessionUser.email,
+                          })
+                        }
+                        className="font-semibold text-indigo-600 hover:underline dark:text-sky-400"
+                      >
+                        Switch to {sessionUser.email}
+                      </button>
+                    )}
+                </div>
               )}
             </div>
 
@@ -2893,6 +3025,9 @@ export function AdminConsoleView({
                       };
                       if (googleToken) {
                         headers['X-Google-Token'] = googleToken;
+                        if (googleScopeMode === 'gmail') {
+                          headers['X-Google-Scope'] = 'gmail';
+                        }
                       }
                       const res = await fetch('/api/admin/followup', {
                         method: 'POST',
@@ -2912,6 +3047,7 @@ export function AdminConsoleView({
                         deliveryStatus?: string;
                         googleAuthExpired?: boolean;
                         gmailError?: string;
+                        sentFrom?: string;
                         sheetSynced?: boolean;
                         sheetSyncError?: string;
                         error?: string;
@@ -2930,13 +3066,13 @@ export function AdminConsoleView({
                           : '';
                       if (data.googleAuthExpired) {
                         handleGoogleTokenExpired(
-                          `Follow-up saved in Outbox, but your Google session expired before Gmail could send. Sign in with Google again.${sheetNote}`,
+                          `Follow-up saved in Outbox, but your Google session expired before Gmail could send. Connect your Gmail again.${sheetNote}`,
                         );
                       } else {
                         setStatusMessage({
                           text:
                             data.deliveryStatus === 'sent'
-                              ? `Follow-up SMS/email sent via Gmail to ${followupTargetEmail}.${sheetNote}`
+                              ? `Follow-up email sent via Gmail${data.sentFrom ? ` (${data.sentFrom})` : ''} to ${followupTargetEmail}.${sheetNote}`
                               : data.gmailError
                                 ? `Logged in Email Outbox (Gmail error: ${data.gmailError}).${sheetNote}`
                                 : `Follow-up recorded in Email Outbox and Last Reminder updated for ${followupRecord.studentId}.${sheetNote}`,

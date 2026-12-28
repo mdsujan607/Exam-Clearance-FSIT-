@@ -108,6 +108,7 @@ export interface EmailLogEntry {
   phone?: string;
   dept?: DeptCode;
   deliveryStatus?: 'sent' | 'logged';
+  sentBy?: string;
 }
 
 export interface SheetSettings {

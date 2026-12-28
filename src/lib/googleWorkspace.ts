@@ -16,9 +16,10 @@ export const SUPER_ADMIN_EMAILS = [
   'mdsujan607@gmail.com',
 ] as const;
 
+const GMAIL_SEND_SCOPE = 'https://www.googleapis.com/auth/gmail.send';
 const SCOPES = [
   'https://www.googleapis.com/auth/spreadsheets',
-  'https://www.googleapis.com/auth/gmail.send',
+  GMAIL_SEND_SCOPE,
 ] as const;
 
 const TOKEN_LIFETIME_MS = 55 * 60 * 1000;
@@ -32,13 +33,16 @@ const persistenceReady = setPersistence(auth, browserLocalPersistence).catch(() 
 function createGoogleProvider(options?: {
   forceSelect?: boolean;
   loginHint?: string;
-  includeWorkspaceScopes?: boolean;
+  scopeMode?: 'none' | 'gmail' | 'all';
 }) {
   const p = new GoogleAuthProvider();
-  if (options?.includeWorkspaceScopes !== false) {
+  const mode = options?.scopeMode ?? 'all';
+  if (mode === 'all') {
     for (const scope of SCOPES) {
       p.addScope(scope);
     }
+  } else if (mode === 'gmail') {
+    p.addScope(GMAIL_SEND_SCOPE);
   }
   const params: Record<string, string> = {};
   if (options?.loginHint) {
@@ -81,12 +85,19 @@ function mapFirebaseAuthError(err: unknown): Error {
       'Network error contacting Google Sign-In. Check your internet connection and retry.',
     );
   }
+  const rawMsg = err instanceof Error ? err.message : '';
+  if (/access_denied|403|testing/i.test(rawMsg)) {
+    return new Error(
+      'Google blocked Gmail access (403: access_denied) because this app is still in Testing mode in Google Cloud Console. Add this departmental email under OAuth consent screen → Test users (or publish the app) and retry.',
+    );
+  }
   return err instanceof Error ? err : new Error('Google Sign-In failed. Please try again.');
 }
 
 let isSigningIn = false;
 let cachedAccessToken: string | null = null;
 let cachedTokenExpiresAt = 0;
+let cachedScopeMode: 'gmail' | 'all' | null = null;
 
 function hasFreshToken(): boolean {
   return Boolean(cachedAccessToken && Date.now() < cachedTokenExpiresAt);
@@ -136,13 +147,58 @@ export async function signInWithGoogleLogin(options?: {
     const provider = createGoogleProvider({
       forceSelect: options?.forceSelect ?? true,
       loginHint: options?.loginHint,
-      includeWorkspaceScopes: false,
+      scopeMode: 'none',
     });
     const result = await signInWithPopup(auth, provider);
     const idToken = await result.user.getIdToken(true);
     return {
       user: result.user,
       idToken,
+    };
+  } catch (err) {
+    throw mapFirebaseAuthError(err);
+  } finally {
+    isSigningIn = false;
+  }
+}
+
+/**
+ * Gmail-only OAuth flow for departmental admins so they can send approval
+ * and follow-up emails directly from their own Google account.
+ */
+export async function signInWithGoogleGmail(options?: {
+  loginHint?: string | null;
+  forceSelect?: boolean;
+}): Promise<{
+  user: User;
+  accessToken: string;
+  idToken: string;
+  expiresAt: number;
+  scopeMode: 'gmail';
+}> {
+  isSigningIn = true;
+  try {
+    await persistenceReady;
+    const provider = createGoogleProvider({
+      forceSelect: options?.forceSelect ?? true,
+      loginHint: options?.loginHint || undefined,
+      scopeMode: 'gmail',
+    });
+    const result = await signInWithPopup(auth, provider);
+    const credential = GoogleAuthProvider.credentialFromResult(result);
+    if (!credential?.accessToken) {
+      throw new Error('Gmail send permission was not granted.');
+    }
+    const idToken = await result.user.getIdToken(true);
+    cachedAccessToken = credential.accessToken;
+    cachedTokenExpiresAt = Date.now() + TOKEN_LIFETIME_MS;
+    cachedScopeMode = 'gmail';
+    return {
+      user: result.user,
+      accessToken: cachedAccessToken,
+      idToken,
+      expiresAt: cachedTokenExpiresAt,
+      scopeMode: 'gmail',
     };
   } catch (err) {
     throw mapFirebaseAuthError(err);
@@ -159,14 +215,15 @@ export async function signInWithGoogleSheets(options?: {
   accessToken: string;
   idToken: string;
   expiresAt: number;
+  scopeMode: 'all';
 }> {
   isSigningIn = true;
   try {
     await persistenceReady;
     const provider = createGoogleProvider({
       forceSelect: options?.forceSelect ?? !options?.reconnectEmail,
-      loginHint: options?.reconnectEmail || DEFAULT_ADMIN_GOOGLE_EMAIL,
-      includeWorkspaceScopes: true,
+      loginHint: options?.reconnectEmail || undefined,
+      scopeMode: 'all',
     });
     const result = await signInWithPopup(auth, provider);
     const credential = GoogleAuthProvider.credentialFromResult(result);
@@ -176,11 +233,13 @@ export async function signInWithGoogleSheets(options?: {
     const idToken = await result.user.getIdToken(true);
     cachedAccessToken = credential.accessToken;
     cachedTokenExpiresAt = Date.now() + TOKEN_LIFETIME_MS;
+    cachedScopeMode = 'all';
     return {
       user: result.user,
       accessToken: cachedAccessToken,
       idToken,
       expiresAt: cachedTokenExpiresAt,
+      scopeMode: 'all',
     };
   } catch (err) {
     throw mapFirebaseAuthError(err);
@@ -203,6 +262,7 @@ export async function getCurrentGoogleIdToken(forceRefresh = false): Promise<str
 export async function signOutGoogleSheets(): Promise<void> {
   cachedAccessToken = null;
   cachedTokenExpiresAt = 0;
+  cachedScopeMode = null;
   await auth.signOut();
 }
 
@@ -210,9 +270,14 @@ export function getCachedGoogleToken(): string | null {
   return hasFreshToken() ? cachedAccessToken : null;
 }
 
+export function getCachedGoogleScopeMode(): 'gmail' | 'all' | null {
+  return hasFreshToken() ? cachedScopeMode : null;
+}
+
 export function clearCachedGoogleToken(): void {
   cachedAccessToken = null;
   cachedTokenExpiresAt = 0;
+  cachedScopeMode = null;
 }
 
 export function extractSpreadsheetId(input: string): string {
