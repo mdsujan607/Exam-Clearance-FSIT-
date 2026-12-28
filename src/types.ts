@@ -72,6 +72,15 @@ export type PermissionStatus = 'Pending' | 'Approved' | 'Rejected';
 export type PaymentStatus = 'Due' | 'Paid';
 export type AdminActionType = 'approve' | 'unapprove' | 'reject' | 'paid' | 'due';
 
+export interface CommitmentDateEntry {
+  id: string;
+  date: string; // YYYY-MM-DD
+  amount?: string; // optional installment amount
+  note?: string; // optional extension/installment note
+  addedAt?: string;
+  addedBy?: string;
+}
+
 export interface PermissionRecord {
   id: string;
   row: number;
@@ -83,6 +92,7 @@ export interface PermissionRecord {
   guardian: string;
   due: string;
   dueDate: string;
+  commitmentDates?: CommitmentDateEntry[];
   email: string;
   status: PermissionStatus;
   approved: string;

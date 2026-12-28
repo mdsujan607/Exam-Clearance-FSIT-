@@ -58,6 +58,7 @@ import {
   type AdminAuthStatus,
   type AdminDashboardResponse,
   type AdminSessionUser,
+  type CommitmentDateEntry,
   type DeptCode,
   type PermissionRecord,
 } from '../types';
@@ -158,6 +159,15 @@ export function AdminConsoleView({
   const [editingDueRecord, setEditingDueRecord] = useState<PermissionRecord | null>(null);
   const [recordDueDraft, setRecordDueDraft] = useState('');
   const [savingRecordDue, setSavingRecordDue] = useState(false);
+  const [editingCommitmentsRecord, setEditingCommitmentsRecord] = useState<PermissionRecord | null>(
+    null,
+  );
+  const [commitmentDrafts, setCommitmentDrafts] = useState<CommitmentDateEntry[]>([]);
+  const [newCommitmentDate, setNewCommitmentDate] = useState('');
+  const [newCommitmentAmount, setNewCommitmentAmount] = useState('');
+  const [newCommitmentNote, setNewCommitmentNote] = useState('');
+  const [savingCommitments, setSavingCommitments] = useState(false);
+  const [commitmentError, setCommitmentError] = useState('');
   const [editingFullRecord, setEditingFullRecord] = useState<PermissionRecord | null>(null);
   const [editDraft, setEditDraft] = useState<{
     studentId: string;
@@ -952,6 +962,127 @@ export function AdminConsoleView({
       setStatusMessage({ text: 'Network error updating Due Amount.', tone: 'err' });
     } finally {
       setSavingRecordDue(false);
+    }
+  }
+
+  function openCommitmentsEditor(record: PermissionRecord) {
+    const existing =
+      Array.isArray(record.commitmentDates) && record.commitmentDates.length > 0
+        ? record.commitmentDates.map((e) => ({ ...e }))
+        : [
+            {
+              id: `cmt_init_${record.id}`,
+              date: record.dueDate || todayIso,
+              note: 'Initial commitment',
+            },
+          ];
+    existing.sort((a, b) => a.date.localeCompare(b.date));
+    setEditingCommitmentsRecord(record);
+    setCommitmentDrafts(existing);
+    setNewCommitmentDate('');
+    setNewCommitmentAmount('');
+    setNewCommitmentNote('');
+    setCommitmentError('');
+  }
+
+  function handleAddCommitmentDraft() {
+    const date = newCommitmentDate.trim();
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+      setCommitmentError('Please choose a valid commitment date.');
+      return;
+    }
+    const amtClean = newCommitmentAmount.replace(/,/g, '').trim();
+    if (amtClean) {
+      const parsed = Number(amtClean);
+      if (!Number.isFinite(parsed) || parsed < 0 || parsed > 100000000) {
+        setCommitmentError('Amount must be a number between 0 and 100,000,000.');
+        return;
+      }
+    }
+    if (commitmentDrafts.length >= 20) {
+      setCommitmentError('Maximum 20 commitment dates allowed per record.');
+      return;
+    }
+    const next: CommitmentDateEntry[] = [
+      ...commitmentDrafts,
+      {
+        id: `cmt_${Date.now()}_${commitmentDrafts.length}`,
+        date,
+        ...(amtClean ? { amount: amtClean } : {}),
+        ...(newCommitmentNote.trim() ? { note: newCommitmentNote.trim().slice(0, 160) } : {}),
+      },
+    ].sort((a, b) => a.date.localeCompare(b.date));
+
+    setCommitmentDrafts(next);
+    setNewCommitmentDate('');
+    setNewCommitmentAmount('');
+    setNewCommitmentNote('');
+    setCommitmentError('');
+  }
+
+  async function handleSaveCommitments() {
+    if (!token || !editingCommitmentsRecord) return;
+    if (commitmentDrafts.length === 0) {
+      setCommitmentError('Add at least one commitment date.');
+      return;
+    }
+    for (let i = 0; i < commitmentDrafts.length; i += 1) {
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(commitmentDrafts[i].date.trim())) {
+        setCommitmentError(`Invalid date at entry #${i + 1}.`);
+        return;
+      }
+    }
+
+    setSavingCommitments(true);
+    setCommitmentError('');
+    setStatusMessage(null);
+    try {
+      const headers: Record<string, string> = {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      };
+      if (googleToken) {
+        headers['X-Google-Token'] = googleToken;
+        if (googleScopeMode === 'gmail') headers['X-Google-Scope'] = 'gmail';
+      }
+      const res = await fetch('/api/admin/record-commitments', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          recordId: editingCommitmentsRecord.id,
+          commitmentDates: commitmentDrafts,
+        }),
+      });
+      if (res.status === 401) {
+        onUnauthorized();
+        return;
+      }
+      const data = (await res.json()) as {
+        ok?: boolean;
+        error?: string;
+        record?: PermissionRecord;
+        sheetSynced?: boolean;
+        sheetSyncError?: string;
+      };
+      if (!res.ok || !data.ok) {
+        setCommitmentError(data.error || 'Failed to save commitment dates.');
+        return;
+      }
+      const latest = data.record?.dueDate || commitmentDrafts[commitmentDrafts.length - 1].date;
+      setStatusMessage({
+        text: data.sheetSynced
+          ? `Saved ${commitmentDrafts.length} commitment date${commitmentDrafts.length === 1 ? '' : 's'} for ${editingCommitmentsRecord.studentId} (active: ${latest}). Google Sheet updated.`
+          : `Saved ${commitmentDrafts.length} commitment date${commitmentDrafts.length === 1 ? '' : 's'} for ${editingCommitmentsRecord.studentId} (active: ${latest}).${
+              data.sheetSyncError ? ` Sheet sync pending: ${data.sheetSyncError}` : ' Sheet sync pending.'
+            }`,
+        tone: data.sheetSynced ? 'ok' : 'err',
+      });
+      setEditingCommitmentsRecord(null);
+      await fetchRecords();
+    } catch {
+      setCommitmentError('Network error saving commitment dates.');
+    } finally {
+      setSavingCommitments(false);
     }
   }
 
@@ -2044,15 +2175,48 @@ export function AdminConsoleView({
                             </div>
                           </td>
                           <td className="px-2 py-2 text-[11px] font-mono-tabular whitespace-nowrap">
-                            <span
-                              className={
-                                isOverdue
-                                  ? 'font-semibold text-rose-700 dark:text-rose-400'
-                                  : 'text-slate-700 dark:text-slate-300'
-                              }
-                            >
-                              {r.dueDate}
-                            </span>
+                            <div className="inline-flex items-center gap-1">
+                              <span
+                                title={
+                                  r.commitmentDates && r.commitmentDates.length > 0
+                                    ? `Commitment dates (${r.commitmentDates.length}):\n${r.commitmentDates
+                                        .map(
+                                          (c, idx) =>
+                                            `${idx + 1}. ${c.date}${c.amount ? ` (৳${formatDueAmount(c.amount)})` : ''}${c.note ? ` — ${c.note}` : ''}`,
+                                        )
+                                        .join('\n')}`
+                                    : `Due payment date: ${r.dueDate}`
+                                }
+                                className={
+                                  isOverdue
+                                    ? 'font-semibold text-rose-700 dark:text-rose-400'
+                                    : 'text-slate-700 dark:text-slate-300'
+                                }
+                              >
+                                {r.dueDate}
+                              </span>
+                              {r.commitmentDates && r.commitmentDates.length > 1 && (
+                                <button
+                                  type="button"
+                                  onClick={() => openCommitmentsEditor(r)}
+                                  title={`${r.commitmentDates.length} commitment dates saved — click to view/manage`}
+                                  className="rounded bg-indigo-50 px-1 py-0.5 text-[9px] font-bold text-indigo-700 hover:bg-indigo-100 dark:bg-indigo-950/60 dark:text-sky-300 dark:hover:bg-indigo-900/60"
+                                >
+                                  +{r.commitmentDates.length - 1}
+                                </button>
+                              )}
+                              {!isViewer && (
+                                <button
+                                  type="button"
+                                  aria-label={`Manage commitment dates for ${r.studentId}`}
+                                  title="Manage / Add Multiple Commitment Dates"
+                                  onClick={() => openCommitmentsEditor(r)}
+                                  className="shrink-0 rounded p-0.5 text-slate-400 hover:bg-slate-100 hover:text-indigo-600 dark:hover:bg-slate-700"
+                                >
+                                  <Pencil className="h-3 w-3" />
+                                </button>
+                              )}
+                            </div>
                           </td>
                           <td className="px-2 py-2 whitespace-nowrap">
                             <span
@@ -2400,9 +2564,21 @@ export function AdminConsoleView({
                   </div>
 
                   <div className="rounded-xl border border-slate-200 bg-slate-50/70 px-3.5 py-2.5 dark:border-slate-800 dark:bg-slate-800/50">
-                    <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
-                      Due Payment Date
-                    </p>
+                    <div className="flex items-center justify-between gap-2">
+                      <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                        Due Payment Date{r.commitmentDates && r.commitmentDates.length > 1 ? ` (${r.commitmentDates.length} dates)` : ''}
+                      </p>
+                      {!isViewer && (
+                        <button
+                          type="button"
+                          onClick={() => openCommitmentsEditor(r)}
+                          className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-semibold text-indigo-700 hover:bg-indigo-50 dark:text-sky-300 dark:hover:bg-indigo-950/60"
+                        >
+                          <Plus className="h-3 w-3" />
+                          Manage Dates
+                        </button>
+                      )}
+                    </div>
                     <p
                       className={`mt-0.5 text-base font-bold font-mono-tabular ${
                         isOverdue
@@ -2412,7 +2588,28 @@ export function AdminConsoleView({
                     >
                       {r.dueDate}
                     </p>
-                    <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+                    {r.commitmentDates && r.commitmentDates.length > 0 && (
+                      <div className="mt-2 space-y-1 border-t border-slate-200/80 pt-2 dark:border-slate-700/80">
+                        {r.commitmentDates.map((c, idx) => {
+                          const isLatest = idx === r.commitmentDates!.length - 1;
+                          return (
+                            <div
+                              key={c.id}
+                              className="flex flex-wrap items-center justify-between gap-1 text-[11px]"
+                            >
+                              <span className="font-mono-tabular font-semibold text-slate-700 dark:text-slate-200">
+                                #{idx + 1} {c.date}
+                                {c.amount ? ` · ৳${formatDueAmount(c.amount)}` : ''}
+                              </span>
+                              <span className="text-[10px] text-slate-500 dark:text-slate-400">
+                                {c.note || (isLatest ? 'Active' : 'Previous')}
+                              </span>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                    <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
                       Last reminder: <span className="font-mono-tabular">{r.remind || '—'}</span>
                     </p>
                   </div>
@@ -3375,6 +3572,217 @@ export function AdminConsoleView({
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* Manage Multiple Commitment Dates Modal */}
+      {editingCommitmentsRecord && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="manage-commitments-title"
+          className="fixed inset-0 z-[60] flex items-center justify-center overflow-y-auto bg-slate-950/55 p-4 backdrop-blur-xs"
+        >
+          <div className="my-4 w-full max-w-lg rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl dark:border-slate-700 dark:bg-slate-900">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h2
+                  id="manage-commitments-title"
+                  className="text-lg font-bold text-slate-900 dark:text-white"
+                >
+                  Commitment Dates
+                </h2>
+                <p className="mt-0.5 text-xs text-slate-600 font-mono-tabular dark:text-slate-400">
+                  Student: {editingCommitmentsRecord.studentId} ·{' '}
+                  {editingCommitmentsRecord.semesterName || '—'} ·{' '}
+                  {formatDueAmount(editingCommitmentsRecord.due)} BDT
+                </p>
+              </div>
+              <button
+                type="button"
+                aria-label="Close commitment dates modal"
+                onClick={() => setEditingCommitmentsRecord(null)}
+                className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <p className="mt-2.5 rounded-lg border border-indigo-100 bg-indigo-50/70 px-3 py-2 text-[11px] text-indigo-900 dark:border-indigo-900/60 dark:bg-indigo-950/40 dark:text-indigo-200">
+              Add multiple installment or extended commitment dates. The <strong>latest date</strong>{' '}
+              automatically becomes the active Due Date (used for overdue tracking, reminders, and
+              Google Sheets sync).
+            </p>
+
+            {/* Saved/Draft Commitment Date List */}
+            <div className="mt-4 max-h-60 space-y-2 overflow-y-auto pr-1">
+              {commitmentDrafts.map((entry, idx) => {
+                const isLatest = idx === commitmentDrafts.length - 1;
+                return (
+                  <div
+                    key={entry.id}
+                    className={`rounded-xl border p-2.5 ${
+                      isLatest
+                        ? 'border-indigo-300 bg-indigo-50/50 dark:border-indigo-700 dark:bg-indigo-950/30'
+                        : 'border-slate-200 bg-slate-50/70 dark:border-slate-700 dark:bg-slate-800/50'
+                    }`}
+                  >
+                    <div className="mb-1.5 flex items-center justify-between gap-2">
+                      <span className="inline-flex items-center gap-1.5 text-[11px] font-bold text-slate-700 dark:text-slate-200">
+                        <span>#{idx + 1}</span>
+                        {isLatest ? (
+                          <span className="rounded bg-indigo-600 px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wide text-white">
+                            Active / Latest
+                          </span>
+                        ) : (
+                          <span className="rounded bg-slate-200 px-1.5 py-0.5 text-[9px] font-semibold text-slate-600 dark:bg-slate-700 dark:text-slate-300">
+                            Previous
+                          </span>
+                        )}
+                      </span>
+                      {commitmentDrafts.length > 1 && (
+                        <button
+                          type="button"
+                          aria-label={`Remove commitment date #${idx + 1}`}
+                          onClick={() =>
+                            setCommitmentDrafts((prev) => prev.filter((item) => item.id !== entry.id))
+                          }
+                          className="rounded p-1 text-slate-400 hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-950/50 dark:hover:text-rose-400"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      )}
+                    </div>
+                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-12">
+                      <input
+                        type="date"
+                        aria-label={`Commitment date #${idx + 1}`}
+                        value={entry.date}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          setCommitmentDrafts((prev) =>
+                            prev
+                              .map((item) => (item.id === entry.id ? { ...item, date: val } : item))
+                              .sort((a, b) => a.date.localeCompare(b.date)),
+                          );
+                        }}
+                        className="rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs font-mono-tabular text-slate-900 focus:border-indigo-500 focus:outline-2 focus:outline-indigo-500/20 sm:col-span-4 dark:border-slate-700 dark:bg-slate-900 dark:text-white"
+                      />
+                      <input
+                        type="number"
+                        min="0"
+                        max="100000000"
+                        step="any"
+                        placeholder="Amount (opt.)"
+                        aria-label={`Commitment amount #${idx + 1}`}
+                        value={entry.amount || ''}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          setCommitmentDrafts((prev) =>
+                            prev.map((item) =>
+                              item.id === entry.id ? { ...item, amount: val || undefined } : item,
+                            ),
+                          );
+                        }}
+                        className="rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs font-mono-tabular text-slate-900 placeholder:text-slate-400 focus:border-indigo-500 focus:outline-2 focus:outline-indigo-500/20 sm:col-span-3 dark:border-slate-700 dark:bg-slate-900 dark:text-white"
+                      />
+                      <input
+                        type="text"
+                        maxLength={160}
+                        placeholder="Note (e.g. Extended)"
+                        aria-label={`Commitment note #${idx + 1}`}
+                        value={entry.note || ''}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          setCommitmentDrafts((prev) =>
+                            prev.map((item) =>
+                              item.id === entry.id ? { ...item, note: val || undefined } : item,
+                            ),
+                          );
+                        }}
+                        className="rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs text-slate-900 placeholder:text-slate-400 focus:border-indigo-500 focus:outline-2 focus:outline-indigo-500/20 sm:col-span-5 dark:border-slate-700 dark:bg-slate-900 dark:text-white"
+                      />
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+
+            {/* Add Another Commitment Date Row */}
+            <div className="mt-4 rounded-xl border border-dashed border-slate-300 bg-slate-50/50 p-3 dark:border-slate-700 dark:bg-slate-800/30">
+              <p className="mb-2 text-[11px] font-semibold text-slate-700 dark:text-slate-300">
+                Add New Commitment Date
+              </p>
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-12">
+                <input
+                  type="date"
+                  aria-label="New commitment date"
+                  value={newCommitmentDate}
+                  onChange={(e) => setNewCommitmentDate(e.target.value)}
+                  className="rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs font-mono-tabular text-slate-900 focus:border-indigo-500 focus:outline-2 focus:outline-indigo-500/20 sm:col-span-4 dark:border-slate-700 dark:bg-slate-900 dark:text-white"
+                />
+                <input
+                  type="number"
+                  min="0"
+                  max="100000000"
+                  step="any"
+                  placeholder="Amount (opt.)"
+                  aria-label="New commitment amount"
+                  value={newCommitmentAmount}
+                  onChange={(e) => setNewCommitmentAmount(e.target.value)}
+                  className="rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs font-mono-tabular text-slate-900 placeholder:text-slate-400 focus:border-indigo-500 focus:outline-2 focus:outline-indigo-500/20 sm:col-span-3 dark:border-slate-700 dark:bg-slate-900 dark:text-white"
+                />
+                <input
+                  type="text"
+                  maxLength={160}
+                  placeholder="Note (e.g. 2nd promise)"
+                  aria-label="New commitment note"
+                  value={newCommitmentNote}
+                  onChange={(e) => setNewCommitmentNote(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      handleAddCommitmentDraft();
+                    }
+                  }}
+                  className="rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs text-slate-900 placeholder:text-slate-400 focus:border-indigo-500 focus:outline-2 focus:outline-indigo-500/20 sm:col-span-5 dark:border-slate-700 dark:bg-slate-900 dark:text-white"
+                />
+              </div>
+              <button
+                type="button"
+                onClick={handleAddCommitmentDraft}
+                className="mt-2.5 inline-flex items-center gap-1 rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-1.5 text-xs font-semibold text-indigo-700 hover:bg-indigo-100 dark:border-indigo-800 dark:bg-indigo-950/60 dark:text-sky-300 dark:hover:bg-indigo-900/60"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                Add Commitment Date
+              </button>
+            </div>
+
+            {commitmentError && (
+              <p className="mt-3 rounded-lg bg-rose-50 px-3 py-2 text-xs font-medium text-rose-700 dark:bg-rose-950/50 dark:text-rose-300">
+                {commitmentError}
+              </p>
+            )}
+
+            <div className="mt-5 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                disabled={savingCommitments}
+                onClick={() => setEditingCommitmentsRecord(null)}
+                className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={savingCommitments || commitmentDrafts.length === 0}
+                onClick={() => void handleSaveCommitments()}
+                className="rounded-lg bg-gradient-to-r from-[#1f4e79] to-indigo-600 px-4 py-2 text-xs font-semibold text-white hover:opacity-95 disabled:opacity-60"
+              >
+                {savingCommitments ? 'Saving & Syncing…' : 'Save & Sync'}
+              </button>
+            </div>
           </div>
         </div>
       )}

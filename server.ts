@@ -3747,6 +3747,177 @@ async function startServer() {
     }
   });
 
+  app.post(
+    '/api/admin/record-commitments',
+    requireAdmin,
+    requireWriter,
+    async (req: AuthedRequest, res) => {
+      const actor = req.adminUser!;
+      const body = req.body as Record<string, unknown>;
+      const recordId = typeof body.recordId === 'string' ? body.recordId.trim() : '';
+      const rawEntries = Array.isArray(body.commitmentDates) ? body.commitmentDates : [];
+
+      if (!recordId) {
+        res.status(400).json({ error: 'Missing record ID.' });
+        return;
+      }
+      if (rawEntries.length === 0) {
+        res.status(400).json({ error: 'Add at least one commitment date.' });
+        return;
+      }
+      if (rawEntries.length > 20) {
+        res.status(400).json({ error: 'Maximum 20 commitment dates allowed per record.' });
+        return;
+      }
+
+      const nowIso = new Date().toISOString();
+      const cleanedEntries: Array<{
+        id: string;
+        date: string;
+        amount?: string;
+        note?: string;
+        addedAt?: string;
+        addedBy?: string;
+      }> = [];
+
+      for (let i = 0; i < rawEntries.length; i += 1) {
+        const item = rawEntries[i] as Record<string, unknown>;
+        const date = typeof item?.date === 'string' ? item.date.trim() : '';
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+          res.status(400).json({ error: `Invalid date format at entry #${i + 1} (use YYYY-MM-DD).` });
+          return;
+        }
+        const rawAmt =
+          typeof item?.amount === 'string' || typeof item?.amount === 'number'
+            ? String(item.amount).replace(/,/g, '').trim()
+            : '';
+        let normalizedAmt: string | undefined;
+        if (rawAmt) {
+          const parsedAmt = Number(rawAmt);
+          if (!Number.isFinite(parsedAmt) || parsedAmt < 0 || parsedAmt > 100000000) {
+            res
+              .status(400)
+              .json({ error: `Invalid amount at entry #${i + 1}. Use a number between 0 and 100,000,000.` });
+            return;
+          }
+          normalizedAmt = String(Math.round(parsedAmt * 100) / 100);
+        }
+        const note =
+          typeof item?.note === 'string' ? item.note.trim().slice(0, 160) : '';
+        const id =
+          typeof item?.id === 'string' && item.id.trim()
+            ? item.id.trim().slice(0, 64)
+            : `cmt_${Date.now()}_${i}`;
+        const addedAt =
+          typeof item?.addedAt === 'string' && item.addedAt.trim()
+            ? item.addedAt.trim()
+            : nowIso;
+        const addedBy =
+          typeof item?.addedBy === 'string' && item.addedBy.trim()
+            ? item.addedBy.trim()
+            : actor.email;
+
+        cleanedEntries.push({
+          id,
+          date,
+          ...(normalizedAmt ? { amount: normalizedAmt } : {}),
+          ...(note ? { note } : {}),
+          addedAt,
+          addedBy,
+        });
+      }
+
+      cleanedEntries.sort((a, b) => a.date.localeCompare(b.date));
+      const latestDate = cleanedEntries[cleanedEntries.length - 1].date;
+
+      try {
+        const updated = await withLock(() => {
+          const store = readStore();
+          const rec = store.records.find((r) => r.id === recordId);
+          if (!rec) throw new Error('Record not found.');
+          if (!canAccessDept(actor, rec.dept)) {
+            const err = new Error(`Access denied: record belongs to ${rec.dept}.`);
+            (err as Error & { status?: number }).status = 403;
+            throw err;
+          }
+
+          const prevDate = rec.dueDate;
+          rec.commitmentDates = cleanedEntries;
+          rec.dueDate = latestDate;
+          rec.sheetSynced = false;
+
+          logUserActivity(
+            store,
+            actor,
+            'record',
+            'Updated Commitment Dates',
+            rec.studentId,
+            `Dates (${cleanedEntries.length}): ${cleanedEntries
+              .map((e) => (e.note ? `${e.date} (${e.note})` : e.date))
+              .join(', ')}. Active due date: ${prevDate} → ${latestDate}.`,
+            rec.dept,
+          );
+          writeStore(store);
+          return rec;
+        });
+
+        const snapshot = readStore();
+        const googleToken = getGoogleToken(req);
+        const gmailOnly = isGmailOnlyToken(req);
+        let finalRecord = updated;
+        let synced = false;
+        let sheetSyncError: string | undefined;
+
+        if (isValidAppsScriptWebhookUrl(snapshot.sheetSettings.webhookUrl || '')) {
+          const hookRes = await syncRecordsViaWebhook([updated], updated.semesterName, {
+            attachMissingPdfs: false,
+          });
+          if (hookRes.ok) {
+            synced = true;
+            finalRecord =
+              readStore().records.find((r) => r.id === updated.id) || {
+                ...updated,
+                sheetSynced: true,
+              };
+          } else {
+            sheetSyncError = hookRes.error;
+          }
+        }
+        if (!synced && googleToken && !gmailOnly) {
+          const directRes = await syncRecordsDirectToSheetsApi(
+            googleToken,
+            snapshot.sheetSettings.spreadsheetId || DEFAULT_SHEET_ID,
+            [finalRecord],
+            finalRecord.semesterName || snapshot.sheetSettings.sheetName || DEFAULT_SHEET_NAME,
+          );
+          if (directRes.ok) {
+            synced = true;
+            sheetSyncError = undefined;
+            finalRecord =
+              readStore().records.find((r) => r.id === updated.id) || {
+                ...finalRecord,
+                sheetSynced: true,
+              };
+          } else if (!sheetSyncError) {
+            sheetSyncError = directRes.error;
+          }
+        }
+
+        res.json({
+          ok: true,
+          record: finalRecord,
+          sheetSynced: synced,
+          ...(sheetSyncError ? { sheetSyncError } : {}),
+        });
+      } catch (err) {
+        const status = (err as Error & { status?: number }).status || 404;
+        res
+          .status(status)
+          .json({ error: err instanceof Error ? err.message : 'Record not found.' });
+      }
+    },
+  );
+
   app.post('/api/admin/record-update', requireAdmin, requireWriter, async (req: AuthedRequest, res) => {
     const actor = req.adminUser!;
     const body = req.body as Record<string, unknown>;
