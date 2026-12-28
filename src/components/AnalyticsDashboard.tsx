@@ -18,7 +18,6 @@ import {
   FileStack,
   Users,
   Wallet,
-  BadgeCheck,
   AlertTriangle,
   Clock,
   CheckCircle2,
@@ -28,8 +27,12 @@ import {
   RotateCcw,
   ArrowUpRight,
   TrendingUp,
+  Building2,
+  ChevronRight,
+  Download,
+  X,
 } from 'lucide-react';
-import { DEPTS, type DeptCode, type PermissionRecord } from '../types';
+import { DEPT_FULL_NAMES, DEPTS, type DeptCode, type PermissionRecord } from '../types';
 import {
   TERM_OPTIONS,
   buildDeptSeries,
@@ -43,9 +46,11 @@ import {
   getAvailableSemesters,
   getAvailableYears,
   isRecordOverdue,
+  normalizeStudentId,
   type AcademicTerm,
   type DashboardScope,
 } from '../lib/analytics';
+import { parseDueAmountNumber } from '../lib/emailTemplate';
 
 interface AnalyticsDashboardProps {
   scope: DashboardScope;
@@ -73,6 +78,12 @@ export function AnalyticsDashboard({
   const [selectedSemester, setSelectedSemester] = useState<'All' | string>('All');
   const [selectedDept, setSelectedDept] = useState<'All' | DeptCode>('All');
   const [quickStudentQuery, setQuickStudentQuery] = useState('');
+  const [showHighDueModal, setShowHighDueModal] = useState(false);
+  const [highDueOperator, setHighDueOperator] = useState<'gt' | 'gte'>('gt');
+  const [highDueSearch, setHighDueSearch] = useState('');
+  const [highDueDept, setHighDueDept] = useState<'All' | DeptCode>('All');
+  const [showDeptSummaryModal, setShowDeptSummaryModal] = useState(false);
+  const [focusedDept, setFocusedDept] = useState<DeptCode | null>(null);
 
   const availableYears = useMemo(() => getAvailableYears(records), [records]);
   const availableSemesters = useMemo(() => getAvailableSemesters(records), [records]);
@@ -105,6 +116,97 @@ export function AnalyticsDashboard({
     () => buildStudentSummaries(filteredRecords, todayIso),
     [filteredRecords, todayIso],
   );
+
+  const HIGH_DUE_THRESHOLD = 50000;
+
+  const highDueBaseRecords = useMemo(() => {
+    return filteredRecords
+      .filter((r) => {
+        if (r.pay === 'Paid') return false;
+        const amt = Math.max(0, parseDueAmountNumber(r.due));
+        return highDueOperator === 'gt'
+          ? amt > HIGH_DUE_THRESHOLD
+          : amt >= HIGH_DUE_THRESHOLD;
+      })
+      .sort((a, b) => parseDueAmountNumber(b.due) - parseDueAmountNumber(a.due));
+  }, [filteredRecords, highDueOperator]);
+
+  const strictHighDueCount = useMemo(() => {
+    return filteredRecords.filter(
+      (r) => r.pay !== 'Paid' && Math.max(0, parseDueAmountNumber(r.due)) > HIGH_DUE_THRESHOLD,
+    ).length;
+  }, [filteredRecords]);
+
+  const modalHighDueRecords = useMemo(() => {
+    const q = highDueSearch.trim().toLowerCase();
+    return highDueBaseRecords.filter((r) => {
+      if (highDueDept !== 'All' && r.dept !== highDueDept) return false;
+      if (!q) return true;
+      return (
+        r.studentId.toLowerCase().includes(q) ||
+        r.email.toLowerCase().includes(q) ||
+        r.dept.toLowerCase().includes(q) ||
+        r.phone.toLowerCase().includes(q) ||
+        (r.semesterName || '').toLowerCase().includes(q)
+      );
+    });
+  }, [highDueBaseRecords, highDueDept, highDueSearch]);
+
+  const effectiveFocusedDept = useMemo<DeptCode | null>(() => {
+    if (focusedDept && deptSeries.some((d) => d.dept === focusedDept)) return focusedDept;
+    return deptSeries[0]?.dept ?? null;
+  }, [focusedDept, deptSeries]);
+
+  const focusedDeptRecords = useMemo(() => {
+    if (!effectiveFocusedDept) return [];
+    return filteredRecords
+      .filter((r) => r.dept === effectiveFocusedDept)
+      .sort((a, b) => {
+        const payOrder = (a.pay === 'Paid' ? 1 : 0) - (b.pay === 'Paid' ? 1 : 0);
+        if (payOrder !== 0) return payOrder;
+        return parseDueAmountNumber(b.due) - parseDueAmountNumber(a.due);
+      });
+  }, [filteredRecords, effectiveFocusedDept]);
+
+  function exportHighDueCsv() {
+    const headers = [
+      'Student ID',
+      'Department',
+      'Semester',
+      'Due Amount (BDT)',
+      'Due Date',
+      'Approval Status',
+      'Payment Status',
+      'Overdue',
+      'Student Phone',
+      'Guardian Phone',
+      'Email',
+    ];
+    const escape = (val: unknown) => `"${String(val ?? '').replace(/"/g, '""')}"`;
+    const rows = modalHighDueRecords.map((r) => [
+      r.studentId,
+      r.dept,
+      r.semesterName || '',
+      Math.max(0, parseDueAmountNumber(r.due)),
+      r.dueDate || '',
+      r.status,
+      r.pay,
+      isRecordOverdue(r, todayIso) ? 'Yes' : 'No',
+      r.phone,
+      r.guardian,
+      r.email,
+    ]);
+    const csv = [headers.map(escape).join(','), ...rows.map((row) => row.map(escape).join(','))].join('\n');
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `outstanding-dues-${highDueOperator === 'gt' ? 'above' : 'min'}-50000.csv`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(url);
+  }
 
   const pieData = useMemo(
     () => [
@@ -420,64 +522,111 @@ export function AnalyticsDashboard({
         </div>
       </div>
 
-      {/* 8 Colorful KPI Cards */}
-      <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 xl:grid-cols-4">
-        <KpiCard
-          label="Total Applications"
-          value={kpis.totalApplications.toLocaleString('en-US')}
-          sub={`${kpis.approvalRate}% approved overall`}
-          icon={<FileStack className="h-5 w-5" />}
-          accent="blue"
-        />
-        <KpiCard
-          label="Unique Students"
-          value={kpis.uniqueStudents.toLocaleString('en-US')}
-          sub={`Avg ${kpis.uniqueStudents > 0 ? (kpis.totalApplications / kpis.uniqueStudents).toFixed(1) : '0'} applications/student`}
-          icon={<Users className="h-5 w-5" />}
-          accent="indigo"
-        />
-        <KpiCard
-          label="Total Due"
-          value={`${formatBdtFull(kpis.totalDue)} BDT`}
-          sub={`${formatBdtCompact(kpis.totalDue)} total committed`}
-          icon={<Wallet className="h-5 w-5" />}
-          accent="violet"
-        />
-        <KpiCard
-          label="Total Collected"
-          value={`${formatBdtFull(kpis.totalCollected)} BDT`}
-          sub={`${kpis.paidCount} paid · ${kpis.collectionRate}% recovered`}
-          icon={<BadgeCheck className="h-5 w-5" />}
-          accent="teal"
-        />
-        <KpiCard
-          label="Outstanding Balance"
-          value={`${formatBdtFull(kpis.outstandingBalance)} BDT`}
-          sub={`${kpis.unpaidCount} unpaid commitment${kpis.unpaidCount === 1 ? '' : 's'}`}
-          icon={<AlertTriangle className="h-5 w-5" />}
-          accent="rose"
-        />
-        <KpiCard
-          label="Pending Approvals"
-          value={kpis.pendingApprovals.toLocaleString('en-US')}
-          sub="Awaiting office review"
-          icon={<Clock className="h-5 w-5" />}
-          accent="amber"
-        />
-        <KpiCard
-          label="Approved Applications"
-          value={kpis.approvedApplications.toLocaleString('en-US')}
-          sub={`${kpis.approvalRate}% of filtered total`}
-          icon={<CheckCircle2 className="h-5 w-5" />}
-          accent="emerald"
-        />
-        <KpiCard
-          label="Overdue Payments"
-          value={kpis.overdueCount.toLocaleString('en-US')}
-          sub={`${formatBdtFull(kpis.overdueAmount)} BDT past deadline`}
-          icon={<CalendarClock className="h-5 w-5" />}
-          accent="red"
-        />
+      {/* 7 KPI Cards (Total Collected removed; balanced 3 + 4 layout) */}
+      <div className="space-y-3.5">
+        <div className="grid grid-cols-1 gap-3.5 md:grid-cols-3">
+          <KpiCard
+            label="Total Applications"
+            value={kpis.totalApplications.toLocaleString('en-US')}
+            sub={`${kpis.approvalRate}% approved overall`}
+            icon={<FileStack className="h-5 w-5" />}
+            accent="blue"
+            onClick={onOpenRecords}
+            action={
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onOpenRecords();
+                }}
+                className="inline-flex items-center gap-1 rounded-lg bg-blue-50 px-2.5 py-1 text-[11px] font-semibold text-blue-700 transition-colors hover:bg-blue-100 dark:bg-blue-950/60 dark:text-blue-300 dark:hover:bg-blue-900/60"
+              >
+                <FileStack className="h-3 w-3" />
+                View Permission Records
+                <ChevronRight className="h-3 w-3" />
+              </button>
+            }
+          />
+          <KpiCard
+            label="Total Due"
+            value={`${formatBdtFull(kpis.totalDue)} BDT`}
+            sub={`${formatBdtCompact(kpis.totalDue)} across ${deptSeries.length} dept${deptSeries.length === 1 ? '' : 's'}`}
+            icon={<Wallet className="h-5 w-5" />}
+            accent="violet"
+            onClick={() => setShowDeptSummaryModal(true)}
+            action={
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setShowDeptSummaryModal(true);
+                }}
+                className="inline-flex items-center gap-1 rounded-lg bg-violet-50 px-2.5 py-1 text-[11px] font-semibold text-violet-700 transition-colors hover:bg-violet-100 dark:bg-violet-950/60 dark:text-violet-300 dark:hover:bg-violet-900/60"
+              >
+                <Building2 className="h-3 w-3" />
+                Department-wise Summary
+                <ChevronRight className="h-3 w-3" />
+              </button>
+            }
+          />
+          <KpiCard
+            label="Outstanding Balance"
+            value={`${formatBdtFull(kpis.outstandingBalance)} BDT`}
+            sub={`${kpis.unpaidCount} unpaid commitment${kpis.unpaidCount === 1 ? '' : 's'}`}
+            icon={<AlertTriangle className="h-5 w-5" />}
+            accent="rose"
+            onClick={() => {
+              setHighDueOperator('gt');
+              setShowHighDueModal(true);
+            }}
+            action={
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setHighDueOperator('gt');
+                  setShowHighDueModal(true);
+                }}
+                className="inline-flex items-center gap-1 rounded-lg bg-rose-50 px-2.5 py-1 text-[11px] font-semibold text-rose-700 transition-colors hover:bg-rose-100 dark:bg-rose-950/60 dark:text-rose-300 dark:hover:bg-rose-900/60"
+              >
+                <AlertTriangle className="h-3 w-3" />
+                Due above 50,000/- ({strictHighDueCount})
+                <ChevronRight className="h-3 w-3" />
+              </button>
+            }
+          />
+        </div>
+
+        <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 xl:grid-cols-4">
+          <KpiCard
+            label="Unique Students"
+            value={kpis.uniqueStudents.toLocaleString('en-US')}
+            sub={`Avg ${kpis.uniqueStudents > 0 ? (kpis.totalApplications / kpis.uniqueStudents).toFixed(1) : '0'} applications/student`}
+            icon={<Users className="h-5 w-5" />}
+            accent="indigo"
+          />
+          <KpiCard
+            label="Pending Approvals"
+            value={kpis.pendingApprovals.toLocaleString('en-US')}
+            sub="Awaiting office review"
+            icon={<Clock className="h-5 w-5" />}
+            accent="amber"
+          />
+          <KpiCard
+            label="Approved Applications"
+            value={kpis.approvedApplications.toLocaleString('en-US')}
+            sub={`${kpis.approvalRate}% of filtered total`}
+            icon={<CheckCircle2 className="h-5 w-5" />}
+            accent="emerald"
+          />
+          <KpiCard
+            label="Overdue Payments"
+            value={kpis.overdueCount.toLocaleString('en-US')}
+            sub={`${formatBdtFull(kpis.overdueAmount)} BDT past deadline`}
+            icon={<CalendarClock className="h-5 w-5" />}
+            accent="red"
+          />
+        </div>
       </div>
 
       {/* Charts Grid */}
@@ -919,6 +1068,457 @@ export function AnalyticsDashboard({
           )}
         </>
       )}
+
+      {/* Department-wise Summary Modal (styled after Image 2) */}
+      {showDeptSummaryModal && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="dept-summary-modal-title"
+          className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-slate-950/55 p-3 sm:items-center sm:p-5 backdrop-blur-xs"
+          onClick={() => setShowDeptSummaryModal(false)}
+        >
+          <div
+            className="relative my-3 w-full max-w-5xl overflow-hidden rounded-2xl border border-slate-200 bg-[#f6f8fb] shadow-2xl dark:border-slate-700/80 dark:bg-slate-950"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-4 border-b border-slate-200 bg-white px-5 py-4 sm:px-6 dark:border-slate-800 dark:bg-slate-900">
+              <div>
+                <h3
+                  id="dept-summary-modal-title"
+                  className="text-lg font-bold tracking-tight text-slate-900 dark:text-white"
+                >
+                  Department-wise Summary
+                </h3>
+                <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+                  Filter: <span className="font-medium text-slate-700 dark:text-slate-300">{activeFilterSummary}</span>
+                  {' · '}Click any department card to inspect its records or filter the dashboard.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowDeptSummaryModal(false)}
+                aria-label="Close department-wise summary"
+                className="rounded-lg border border-slate-200 bg-white p-2 text-slate-500 transition-colors hover:bg-slate-50 hover:text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="max-h-[calc(100vh-11rem)] space-y-5 overflow-y-auto p-5 sm:p-6">
+              {deptSeries.length === 0 ? (
+                <div className="rounded-2xl border border-dashed border-slate-300 bg-white p-10 text-center text-xs text-slate-500 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-400">
+                  No department records match the current filter.
+                </div>
+              ) : (
+                <>
+                  {/* Department Cards matching Image 2 */}
+                  <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-3">
+                    {deptSeries.map((d) => {
+                      const isSelected = effectiveFocusedDept === d.dept;
+                      const appliedLabel =
+                        selectedSemester !== 'All'
+                          ? selectedSemester.replace(/\s*\[.*?\]|\s*\(.*?\)/g, '').trim()
+                          : selectedTerm !== 'All' || selectedYear !== 'All'
+                            ? [selectedTerm !== 'All' ? selectedTerm : '', selectedYear !== 'All' ? selectedYear : '']
+                                .filter(Boolean)
+                                .join(' ')
+                            : 'All Semesters';
+                      return (
+                        <button
+                          key={d.dept}
+                          type="button"
+                          onClick={() => setFocusedDept(d.dept)}
+                          className={`group rounded-2xl border bg-white p-5 text-left transition-all dark:bg-slate-900 ${
+                            isSelected
+                              ? 'border-blue-600 ring-2 ring-blue-600/15 shadow-sm dark:border-blue-500 dark:ring-blue-500/20'
+                              : 'border-slate-200 hover:border-blue-300 hover:shadow-xs dark:border-slate-800 dark:hover:border-slate-700'
+                          }`}
+                        >
+                          <div className="text-lg font-extrabold tracking-tight text-slate-900 dark:text-white">
+                            {d.dept}
+                          </div>
+                          <div className="mt-0.5 truncate text-xs text-slate-500 dark:text-slate-400">
+                            {DEPT_FULL_NAMES[d.dept] || d.dept}
+                          </div>
+
+                          <div className="mt-3.5 space-y-1.5 text-xs">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-slate-600 dark:text-slate-400">
+                                Applied ({appliedLabel})
+                              </span>
+                              <span className="font-mono-tabular font-bold text-slate-900 dark:text-white">
+                                {d.applications.toLocaleString('en-US')}
+                              </span>
+                            </div>
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-slate-600 dark:text-slate-400">
+                                Commitment kept
+                              </span>
+                              <span className="font-mono-tabular font-bold text-slate-900 dark:text-white">
+                                {d.commitmentKeptRate}%
+                              </span>
+                            </div>
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-slate-600 dark:text-slate-400">
+                                Unpaid balance
+                              </span>
+                              <span className="font-mono-tabular font-bold text-slate-900 dark:text-white">
+                                ৳{formatBdtFull(d.outstanding)}
+                              </span>
+                            </div>
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {/* Selected department drill-down */}
+                  {effectiveFocusedDept && (
+                    <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xs dark:border-slate-800 dark:bg-slate-900">
+                      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-5 py-3.5 dark:border-slate-800">
+                        <div>
+                          <h4 className="text-sm font-bold text-slate-900 dark:text-white">
+                            {effectiveFocusedDept} — {DEPT_FULL_NAMES[effectiveFocusedDept]}
+                          </h4>
+                          <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                            {focusedDeptRecords.length} record{focusedDeptRecords.length === 1 ? '' : 's'} shown (unpaid first)
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSelectedDept(effectiveFocusedDept);
+                            setShowDeptSummaryModal(false);
+                          }}
+                          className="inline-flex items-center gap-1 rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-blue-700"
+                        >
+                          Filter Dashboard to {effectiveFocusedDept}
+                          <ArrowUpRight className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                      <div className="overflow-x-auto">
+                        <table className="w-full border-collapse text-left text-xs">
+                          <thead>
+                            <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-semibold text-slate-600 dark:border-slate-800 dark:bg-slate-800/60 dark:text-slate-300">
+                              <th className="px-4 py-2.5">Student ID</th>
+                              <th className="px-3 py-2.5">Semester</th>
+                              <th className="px-3 py-2.5 text-right">Due Amount</th>
+                              <th className="px-3 py-2.5">Due Date</th>
+                              <th className="px-3 py-2.5">Status</th>
+                              <th className="px-4 py-2.5">Payment</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+                            {focusedDeptRecords.map((r) => {
+                              const overdue = isRecordOverdue(r, todayIso);
+                              return (
+                                <tr
+                                  key={r.id}
+                                  className="transition-colors hover:bg-slate-50 dark:hover:bg-slate-800/40"
+                                >
+                                  <td className="px-4 py-2.5">
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setShowDeptSummaryModal(false);
+                                        onOpenStudent(r.studentId);
+                                      }}
+                                      className="font-mono-tabular font-bold text-blue-700 underline-offset-2 hover:underline dark:text-blue-400"
+                                    >
+                                      {r.studentId}
+                                    </button>
+                                  </td>
+                                  <td className="px-3 py-2.5 text-slate-700 dark:text-slate-300">
+                                    {r.semesterName || '—'}
+                                  </td>
+                                  <td className="px-3 py-2.5 text-right font-mono-tabular font-semibold text-slate-900 dark:text-white">
+                                    ৳{formatBdtFull(Math.max(0, parseDueAmountNumber(r.due)))}
+                                  </td>
+                                  <td
+                                    className={`px-3 py-2.5 font-mono-tabular ${
+                                      overdue
+                                        ? 'font-semibold text-rose-600 dark:text-rose-400'
+                                        : 'text-slate-600 dark:text-slate-400'
+                                    }`}
+                                  >
+                                    {r.dueDate || '—'}
+                                  </td>
+                                  <td className="px-3 py-2.5">
+                                    <span
+                                      className={`inline-flex rounded-md px-2 py-0.5 text-[11px] font-semibold ${
+                                        r.status === 'Approved'
+                                          ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300'
+                                          : r.status === 'Rejected'
+                                            ? 'bg-rose-50 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300'
+                                            : 'bg-amber-50 text-amber-700 dark:bg-amber-950/60 dark:text-amber-300'
+                                      }`}
+                                    >
+                                      {r.status}
+                                    </span>
+                                  </td>
+                                  <td className="px-4 py-2.5">
+                                    <span
+                                      className={`inline-flex rounded-md px-2 py-0.5 text-[11px] font-semibold ${
+                                        r.pay === 'Paid'
+                                          ? 'bg-teal-50 text-teal-700 dark:bg-teal-950/60 dark:text-teal-300'
+                                          : overdue
+                                            ? 'bg-rose-50 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300'
+                                            : 'bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300'
+                                      }`}
+                                    >
+                                      {r.pay === 'Paid' ? 'Paid' : overdue ? 'Overdue' : 'Due'}
+                                    </span>
+                                  </td>
+                                </tr>
+                              );
+                            })}
+                          </tbody>
+                        </table>
+                      </div>
+                    </div>
+                  )}
+                </>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Outstanding Balance High-Due (> 50,000/-) Students Modal */}
+      {showHighDueModal && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="high-due-modal-title"
+          className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-slate-950/55 p-3 sm:items-center sm:p-5 backdrop-blur-xs"
+          onClick={() => setShowHighDueModal(false)}
+        >
+          <div
+            className="relative my-3 w-full max-w-5xl overflow-hidden rounded-2xl border border-slate-200 bg-[#f6f8fb] shadow-2xl dark:border-slate-700/80 dark:bg-slate-950"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-4 border-b border-slate-200 bg-white px-5 py-4 sm:px-6 dark:border-slate-800 dark:bg-slate-900">
+              <div>
+                <h3
+                  id="high-due-modal-title"
+                  className="text-lg font-bold tracking-tight text-slate-900 dark:text-white"
+                >
+                  High-Due Students List ({highDueOperator === 'gt' ? '> 50,000' : '≥ 50,000'} BDT)
+                </h3>
+                <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+                  Unpaid commitments {highDueOperator === 'gt' ? 'above' : 'of or above'} 50,000/- BDT in current filter ({activeFilterSummary}). Click any Student ID for full history.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowHighDueModal(false)}
+                aria-label="Close high-due student list"
+                className="rounded-lg border border-slate-200 bg-white p-2 text-slate-500 transition-colors hover:bg-slate-50 hover:text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="max-h-[calc(100vh-11rem)] space-y-4 overflow-y-auto p-5 sm:p-6">
+              {/* Controls */}
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white p-3.5 dark:border-slate-800 dark:bg-slate-900">
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <div className="inline-flex rounded-lg bg-slate-100 p-1 dark:bg-slate-800">
+                    <button
+                      type="button"
+                      onClick={() => setHighDueOperator('gt')}
+                      className={`rounded-md px-2.5 py-1 text-xs font-semibold transition-colors ${
+                        highDueOperator === 'gt'
+                          ? 'bg-rose-600 text-white shadow-xs'
+                          : 'text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white'
+                      }`}
+                    >
+                      &gt; 50,000 BDT
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setHighDueOperator('gte')}
+                      className={`rounded-md px-2.5 py-1 text-xs font-semibold transition-colors ${
+                        highDueOperator === 'gte'
+                          ? 'bg-rose-600 text-white shadow-xs'
+                          : 'text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white'
+                      }`}
+                    >
+                      ≥ 50,000 BDT
+                    </button>
+                  </div>
+
+                  <div className="relative">
+                    <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+                    <input
+                      type="search"
+                      value={highDueSearch}
+                      onChange={(e) => setHighDueSearch(e.target.value)}
+                      placeholder="Search ID, email, phone..."
+                      className="w-52 rounded-lg border border-slate-300 bg-white py-1.5 pl-8 pr-2.5 text-xs text-slate-900 placeholder:text-slate-400 focus:border-rose-500 focus:outline-2 focus:outline-rose-500/20 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+                    />
+                  </div>
+
+                  <select
+                    value={highDueDept}
+                    onChange={(e) => setHighDueDept(e.target.value as 'All' | DeptCode)}
+                    className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-800 focus:border-rose-500 focus:outline-2 focus:outline-rose-500/20 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+                  >
+                    <option value="All">All Depts</option>
+                    {DEPTS.map((d) => (
+                      <option key={d} value={d}>
+                        {d}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={exportHighDueCsv}
+                  disabled={modalHighDueRecords.length === 0}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-50 dark:bg-rose-600 dark:hover:bg-rose-500"
+                >
+                  <Download className="h-3.5 w-3.5" />
+                  Export CSV
+                </button>
+              </div>
+
+              {/* Summary Strip */}
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                <div className="rounded-xl border border-slate-200 bg-white p-3.5 dark:border-slate-800 dark:bg-slate-900">
+                  <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                    Unpaid Records
+                  </p>
+                  <p className="mt-0.5 text-xl font-extrabold text-slate-900 font-mono-tabular dark:text-white">
+                    {modalHighDueRecords.length}
+                  </p>
+                </div>
+                <div className="rounded-xl border border-slate-200 bg-white p-3.5 dark:border-slate-800 dark:bg-slate-900">
+                  <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                    Unique Students
+                  </p>
+                  <p className="mt-0.5 text-xl font-extrabold text-slate-900 font-mono-tabular dark:text-white">
+                    {new Set(modalHighDueRecords.map((r) => normalizeStudentId(r.studentId))).size}
+                  </p>
+                </div>
+                <div className="rounded-xl border border-rose-200 bg-rose-50/70 p-3.5 dark:border-rose-900/60 dark:bg-rose-950/35">
+                  <p className="text-[11px] font-medium text-rose-700 dark:text-rose-300">
+                    Total Unpaid in List
+                  </p>
+                  <p className="mt-0.5 text-xl font-extrabold text-rose-700 font-mono-tabular dark:text-rose-200">
+                    ৳{formatBdtFull(
+                      modalHighDueRecords.reduce(
+                        (sum, r) => sum + Math.max(0, parseDueAmountNumber(r.due)),
+                        0,
+                      ),
+                    )}
+                  </p>
+                </div>
+              </div>
+
+              {/* Table */}
+              <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xs dark:border-slate-800 dark:bg-slate-900">
+                {modalHighDueRecords.length === 0 ? (
+                  <div className="p-10 text-center text-xs text-slate-500 dark:text-slate-400">
+                    No unpaid records found with due {highDueOperator === 'gt' ? 'above' : 'of or above'} 50,000 BDT matching your filter.
+                  </div>
+                ) : (
+                  <div className="overflow-x-auto">
+                    <table className="w-full border-collapse text-left text-xs">
+                      <thead>
+                        <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-semibold text-slate-600 dark:border-slate-800 dark:bg-slate-800/60 dark:text-slate-300">
+                          <th className="px-4 py-2.5">Student ID</th>
+                          <th className="px-3 py-2.5">Dept</th>
+                          <th className="px-3 py-2.5">Semester</th>
+                          <th className="px-3 py-2.5 text-right">Due Amount</th>
+                          <th className="px-3 py-2.5">Due Date</th>
+                          <th className="px-3 py-2.5">Status</th>
+                          <th className="px-3 py-2.5">Contact</th>
+                          <th className="px-4 py-2.5 text-right">History</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+                        {modalHighDueRecords.map((r) => {
+                          const overdue = isRecordOverdue(r, todayIso);
+                          return (
+                            <tr
+                              key={r.id}
+                              className="transition-colors hover:bg-rose-50/40 dark:hover:bg-slate-800/50"
+                            >
+                              <td className="px-4 py-2.5">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setShowHighDueModal(false);
+                                    onOpenStudent(r.studentId);
+                                  }}
+                                  className="font-mono-tabular font-bold text-blue-700 underline-offset-2 hover:underline dark:text-blue-400"
+                                >
+                                  {r.studentId}
+                                </button>
+                              </td>
+                              <td className="px-3 py-2.5 font-semibold text-slate-700 dark:text-slate-300">
+                                {r.dept}
+                              </td>
+                              <td className="px-3 py-2.5 text-slate-700 dark:text-slate-300">
+                                {r.semesterName || '—'}
+                              </td>
+                              <td className="px-3 py-2.5 text-right font-mono-tabular font-bold text-rose-700 dark:text-rose-400">
+                                ৳{formatBdtFull(Math.max(0, parseDueAmountNumber(r.due)))}
+                              </td>
+                              <td
+                                className={`px-3 py-2.5 font-mono-tabular whitespace-nowrap ${
+                                  overdue
+                                    ? 'font-semibold text-rose-600 dark:text-rose-400'
+                                    : 'text-slate-600 dark:text-slate-400'
+                                }`}
+                              >
+                                {r.dueDate || '—'}
+                                {overdue ? ' (Overdue)' : ''}
+                              </td>
+                              <td className="px-3 py-2.5">
+                                <span
+                                  className={`inline-flex rounded-md px-2 py-0.5 text-[11px] font-semibold ${
+                                    r.status === 'Approved'
+                                      ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300'
+                                      : r.status === 'Rejected'
+                                        ? 'bg-rose-50 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300'
+                                        : 'bg-amber-50 text-amber-700 dark:bg-amber-950/60 dark:text-amber-300'
+                                  }`}
+                                >
+                                  {r.status}
+                                </span>
+                              </td>
+                              <td className="px-3 py-2.5 text-[11px] text-slate-600 dark:text-slate-400">
+                                <div className="font-mono-tabular">{r.phone || '—'}</div>
+                                <div className="max-w-[180px] truncate opacity-80">{r.email || '—'}</div>
+                              </td>
+                              <td className="px-4 py-2.5 text-right">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setShowHighDueModal(false);
+                                    onOpenStudent(r.studentId);
+                                  }}
+                                  className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 transition-colors hover:border-blue-300 hover:bg-blue-50 hover:text-blue-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+                                >
+                                  View
+                                </button>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
@@ -990,17 +1590,36 @@ function KpiCard({
   sub,
   icon,
   accent,
+  action,
+  onClick,
 }: {
   label: string;
   value: string;
   sub: string;
   icon: React.ReactNode;
   accent: AccentKey;
+  action?: React.ReactNode;
+  onClick?: () => void;
 }) {
   const s = ACCENT_STYLES[accent];
   return (
     <div
-      className={`group relative overflow-hidden rounded-2xl border border-slate-200 bg-white p-4 shadow-xs transition-all duration-200 hover:-translate-y-0.5 hover:shadow-md dark:border-slate-800 dark:bg-slate-900 ${s.borderHover}`}
+      onClick={onClick}
+      role={onClick ? 'button' : undefined}
+      tabIndex={onClick ? 0 : undefined}
+      onKeyDown={
+        onClick
+          ? (e) => {
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                onClick();
+              }
+            }
+          : undefined
+      }
+      className={`group relative overflow-hidden rounded-2xl border border-slate-200 bg-white p-4 shadow-xs transition-all duration-200 hover:-translate-y-0.5 hover:shadow-md dark:border-slate-800 dark:bg-slate-900 ${s.borderHover} ${
+        onClick ? 'cursor-pointer focus:outline-2 focus:outline-indigo-500/40' : ''
+      }`}
     >
       <div className={`h-1 w-full bg-gradient-to-r ${s.bar} absolute inset-x-0 top-0 opacity-85`} />
       <div className="flex items-start justify-between gap-3 pt-1">
@@ -1015,6 +1634,7 @@ function KpiCard({
           {icon}
         </div>
       </div>
+      {action && <div className="mt-3 border-t border-slate-100 pt-2.5 dark:border-slate-800">{action}</div>}
     </div>
   );
 }

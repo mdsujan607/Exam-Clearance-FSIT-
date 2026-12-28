@@ -394,11 +394,14 @@ export interface DeptSeriesRow {
   dept: DeptCode;
   applications: number;
   uniqueStudents: number;
+  paidCount: number;
+  unpaidCount: number;
   totalDue: number;
   collected: number;
   outstanding: number;
   overdueCount: number;
   collectionRate: number;
+  commitmentKeptRate: number;
 }
 
 export function buildDeptSeries(
@@ -415,11 +418,14 @@ export function buildDeptSeries(
         dept: deptKey,
         applications: 0,
         uniqueStudents: 0,
+        paidCount: 0,
+        unpaidCount: 0,
         totalDue: 0,
         collected: 0,
         outstanding: 0,
         overdueCount: 0,
         collectionRate: 0,
+        commitmentKeptRate: 0,
         studentSet: new Set<string>(),
       };
       bucketMap.set(deptKey, bucket);
@@ -430,19 +436,24 @@ export function buildDeptSeries(
     const sid = normalizeStudentId(r.studentId);
     if (sid) bucket.studentSet.add(sid);
     bucket.totalDue += amt;
-    if (r.pay === 'Paid') bucket.collected += amt;
-    else {
+    if (r.pay === 'Paid') {
+      bucket.paidCount += 1;
+      bucket.collected += amt;
+    } else {
+      bucket.unpaidCount += 1;
       bucket.outstanding += amt;
       if (isRecordOverdue(r, todayIso)) bucket.overdueCount += 1;
     }
   }
 
   return Array.from(bucketMap.values())
-    .sort((a, b) => b.totalDue - a.totalDue || b.applications - a.applications)
+    .sort((a, b) => b.outstanding - a.outstanding || b.totalDue - a.totalDue || b.applications - a.applications)
     .map(({ studentSet, ...rest }) => ({
       ...rest,
       uniqueStudents: studentSet.size,
       collectionRate: rest.totalDue > 0 ? Math.round((rest.collected / rest.totalDue) * 100) : 0,
+      commitmentKeptRate:
+        rest.applications > 0 ? Math.round((rest.paidCount / rest.applications) * 100) : 0,
     }));
 }
 

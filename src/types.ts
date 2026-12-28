@@ -3,6 +3,16 @@ export const DEPTS = ['CSE', 'SWE', 'CIS', 'MCT', 'ITM', 'RME', 'AIDE'] as const
 export type DeptCode = (typeof DEPTS)[number];
 export type DeptScope = 'ALL' | DeptCode;
 
+export const DEPT_FULL_NAMES: Record<DeptCode, string> = {
+  CSE: 'Computer Science & Engineering',
+  SWE: 'Software Engineering',
+  CIS: 'Computing & Information System',
+  MCT: 'Multimedia & Creative Technology',
+  ITM: 'Information Technology & Management',
+  RME: 'Robotics & Mechatronics Engineering',
+  AIDE: 'Artificial Intelligence & Data Engineering',
+};
+
 export type PortalRole = 'super_admin' | 'admin' | 'viewer';
 export type PortalUserStatus = 'Active' | 'Revoked';
 
